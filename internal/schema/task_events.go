@@ -6,6 +6,10 @@ import (
 	"github.com/krimvp/comitia/internal/model"
 )
 
+// TaskEventRenewed is the kind of a lease renewal event. Default message reads
+// hide these events.
+const TaskEventRenewed = "renewed"
+
 type TaskEventPayload struct {
 	Kind                string               `json:"kind"`
 	PreviousStatus      model.TaskStatus     `json:"previous_status,omitempty"`
@@ -22,7 +26,7 @@ func validTaskEvent(raw json.RawMessage) error {
 		return err
 	}
 	switch p.Kind {
-	case "created", "claimed", "renewed", "released", "completed", "failed", "cancelled":
+	case "created", "claimed", TaskEventRenewed, "released", "completed", "failed", "cancelled":
 	default:
 		return model.Invalidf("kind must be created, claimed, renewed, released, completed, failed or cancelled")
 	}

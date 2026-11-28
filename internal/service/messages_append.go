@@ -88,10 +88,14 @@ func (s *Service) AppendMessage(ctx context.Context, raw, cid string, in model.M
 		if e := s.requireTaskStatusRead(w, raw, cid, envelope); e != nil {
 			return e
 		}
-		if e := s.validateEnvelopeReferences(w, cid, references); e != nil {
+		stored := func(id string) (*model.MessageEnvelope, error) {
+			m, e := contextMessage(w, cid, id)
+			return m.Envelope, e
+		}
+		if e := s.validateEnvelopeReferences(w, cid, references, stored); e != nil {
 			return e
 		}
-		if e := s.validateProtocolReferences(w, cid, a.session.ID, envelope); e != nil {
+		if e := s.validateProtocolReferences(w, cid, a.session.ID, envelope, stored); e != nil {
 			return e
 		}
 		m = model.Message{TaskAttempt: attempt, ID: model.NewID(), ContextID: cid, SessionID: a.session.ID, DedupeKey: in.DedupeKey, Body: in.Body, CreatedAt: s.now().UTC(), Envelope: envelope, AgentInstance: instance, AgentInstanceSelfReported: instance != nil}
@@ -227,19 +231,5 @@ func (s *Service) validateTaskFence(w model.WriteStore, raw, cid string, envelop
 	if e != nil {
 		return e
 	}
-	t, e := w.Task(f.TaskID)
-	if errors.Is(e, model.ErrNotFound) {
-		return model.ErrForbidden
-	}
-	if e != nil {
-		return e
-	}
-	if t.ContextID != cid {
-		return model.ErrForbidden
-	}
-	now := s.now().UTC()
-	if t.Status != model.TaskLeased || t.LeaseOwnerSessionID != a.session.ID || t.LeaseVersion != f.LeaseVersion || t.LeaseExpiresAt == nil || !t.LeaseExpiresAt.After(now) || subtle.ConstantTimeCompare([]byte(t.LeaseTokenHash), []byte(tokenHash(f.ClaimToken))) != 1 {
-		return model.ErrStaleClaim
-	}
-	return nil
+	return s.checkTaskFence(w, a.session.ID, cid, *f)
 }

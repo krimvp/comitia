@@ -10,7 +10,7 @@ import (
 
 // Validate durable references in the same transaction as the append. Identical
 // dedupe retries are recovered before this check, even after the deadline.
-func (s *Service) validateProtocolReferences(r model.ReadStore, cid, sid string, env *model.MessageEnvelope) error {
+func (s *Service) validateProtocolReferences(r envelopeReads, cid, sid string, env *model.MessageEnvelope, stored storedEnvelope) error {
 	if env == nil {
 		return nil
 	}
@@ -27,22 +27,22 @@ func (s *Service) validateProtocolReferences(r model.ReadStore, cid, sid string,
 		if env.ReplyTo == "" {
 			return model.Invalidf("reply_to required for receipt or certificate")
 		}
-		request, err := contextMessage(r, cid, env.ReplyTo)
+		request, err := stored(env.ReplyTo)
 		if err != nil {
 			return err
 		}
-		if request.Envelope == nil {
+		if request == nil {
 			return model.Invalidf("reply_to must identify a protocol message")
 		}
-		if env.TaskID != request.Envelope.TaskID {
+		if env.TaskID != request.TaskID {
 			return model.Invalidf("task_id must match correlated message")
 		}
 		if env.Schema == model.MergeReceiptSchema {
-			if request.Envelope.Schema != model.MergeCertificateSchema {
+			if request.Schema != model.MergeCertificateSchema {
 				return model.Invalidf("merge receipt must reply to a certificate")
 			}
 			var cert schema.MergeCertificatePayload
-			_ = json.Unmarshal(request.Envelope.Payload, &cert)
+			_ = json.Unmarshal(request.Payload, &cert)
 			var receipt schema.MergeReceiptPayload
 			_ = json.Unmarshal(env.Payload, &receipt)
 			if receipt.HeadSHA != cert.HeadSHA || receipt.OperationID != cert.ConsumptionKey {
@@ -50,11 +50,11 @@ func (s *Service) validateProtocolReferences(r model.ReadStore, cid, sid string,
 			}
 			return nil
 		}
-		if request.Envelope.Schema != model.RequestSchema {
+		if request.Schema != model.RequestSchema {
 			return model.Invalidf("receipt or certificate must reply to a request")
 		}
 		var p schema.RequestPayload
-		_ = json.Unmarshal(request.Envelope.Payload, &p)
+		_ = json.Unmarshal(request.Payload, &p)
 		if env.Schema == model.ReceiptSchema {
 			if !slices.Contains(p.ExpectedResponders, sid) {
 				return model.ErrForbidden
@@ -67,11 +67,11 @@ func (s *Service) validateProtocolReferences(r model.ReadStore, cid, sid string,
 			var cert schema.MergeCertificatePayload
 			_ = json.Unmarshal(env.Payload, &cert)
 			for _, mid := range cert.ApprovalIDs {
-				approval, err := contextMessage(r, cid, mid)
+				approval, err := stored(mid)
 				if err != nil {
 					return err
 				}
-				if approval.Envelope == nil || approval.Envelope.Schema != model.ApprovalSchema || approval.Envelope.ReplyTo != request.ID || approval.Envelope.TaskID != request.Envelope.TaskID {
+				if approval == nil || approval.Schema != model.ApprovalSchema || approval.ReplyTo != env.ReplyTo || approval.TaskID != request.TaskID {
 					return model.Invalidf("approval must reply to certificate request")
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/krimvp/comitia/internal/model"
 	"github.com/krimvp/comitia/internal/schema"
@@ -98,7 +99,20 @@ func sameEnvelope(a, b *model.MessageEnvelope) bool {
 	return bytes.Equal(x, y)
 }
 
-func (s *Service) validateEnvelopeReferences(r model.ReadStore, cid string, env *model.MessageEnvelope) error {
+// envelopeReads are the stored facts envelope validation reads. It sees earlier
+// messages only through the storedEnvelope that the append passes in.
+type envelopeReads interface {
+	Session(string) (model.Session, error)
+	Grants(string, string, time.Time) ([]model.Grant, error)
+	Task(string) (model.Task, error)
+	Context(string) (model.WorkContext, error)
+}
+
+// storedEnvelope returns the envelope of a stored message in the append's
+// context, or an error when there is no such message.
+type storedEnvelope func(id string) (*model.MessageEnvelope, error)
+
+func (s *Service) validateEnvelopeReferences(r envelopeReads, cid string, env *model.MessageEnvelope, stored storedEnvelope) error {
 	if env == nil {
 		return nil
 	}
@@ -109,8 +123,7 @@ func (s *Service) validateEnvelopeReferences(r model.ReadStore, cid string, env 
 		}
 	}
 	if env.ReplyTo != "" {
-		message, err := r.Message(env.ReplyTo)
-		if err != nil || message.ContextID != cid {
+		if _, err := stored(env.ReplyTo); err != nil {
 			return model.ReferenceError{Field: "reply_to"}
 		}
 	}
@@ -122,7 +135,7 @@ func (s *Service) validateEnvelopeReferences(r model.ReadStore, cid string, env 
 
 // validateReaders checks that every listed session can read the context,
 // naming the offending field[i] in the error.
-func (s *Service) validateReaders(r model.ReadStore, cid, field string, sids []string) error {
+func (s *Service) validateReaders(r envelopeReads, cid, field string, sids []string) error {
 	now := s.now().UTC()
 	for i, sid := range sids {
 		failure := model.ReferenceError{Field: fmt.Sprintf("%s[%d]", field, i)}
