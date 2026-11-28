@@ -20,17 +20,7 @@ var (
 // byte-identical: its hash is the generation that shipped binaries recorded.
 const compatibilitySchema = `
 CREATE TABLE IF NOT EXISTS comitia_generations (generation TEXT PRIMARY KEY);
-` + messageRepairQueue + `CREATE TABLE IF NOT EXISTS comitia_creator_repairs (context_id TEXT PRIMARY KEY REFERENCES contexts(id) ON DELETE CASCADE);
-` + messageRepairTriggers + `CREATE TRIGGER IF NOT EXISTS comitia_creator_repair_enqueue AFTER INSERT ON context_parents BEGIN
- INSERT OR IGNORE INTO comitia_creator_repairs VALUES(NEW.context_id);
-END;
-CREATE TRIGGER IF NOT EXISTS comitia_creator_grant_repair_enqueue AFTER INSERT ON grants BEGIN
- INSERT OR IGNORE INTO comitia_creator_repairs SELECT context_id FROM context_parents WHERE context_id=NEW.context_id AND NOT EXISTS (SELECT 1 FROM context_creators WHERE context_id=NEW.context_id);
-END;
-CREATE TRIGGER IF NOT EXISTS comitia_creator_repair_complete AFTER INSERT ON context_creators BEGIN
- DELETE FROM comitia_creator_repairs WHERE context_id=NEW.context_id;
-END;
-`
+` + messageRepairQueue + creatorRepairQueue + messageRepairTriggers + creatorRepairTriggers
 
 // sqliteSchemaVersion is stamped in PRAGMA user_version. Bump it with any
 // change older binaries must not write through; they refuse newer databases.
@@ -49,13 +39,7 @@ type backfill struct {
 	legacy  []string
 }
 
-var backfills = append(append([]backfill{}, messageBackfills...), backfill{
-	// Likewise for creatorRepair. contextLifecycleSchema once filled
-	// context_creators directly, which is an equivalent completed run.
-	sql:     `INSERT OR IGNORE INTO comitia_creator_repairs SELECT p.context_id FROM context_parents p WHERE NOT EXISTS (SELECT 1 FROM context_creators c WHERE c.context_id=p.context_id);`,
-	objects: []string{"context_creators", "comitia_creator_repairs", "comitia_creator_repair_enqueue", "comitia_creator_grant_repair_enqueue"},
-	legacy:  []string{"4f9ba9faf491ff72bd4193a88a787173f95c5652279f5c7309072d542abe1064", "603eddc13f3d002600d599ffa87e5158a1bccd518e9039daf2580c655dfb09a9"},
-})
+var backfills = append(append([]backfill{}, messageBackfills...), creatorBackfill)
 
 func (b backfill) generations() []string {
 	return append([]string{schemaGeneration(b.sql)}, b.legacy...)
@@ -95,16 +79,7 @@ func checkSchemaVersion(ctx context.Context, q queryRower) (int, error) {
 // A repair drains a queue of rows written by older binaries, on the next open.
 type repair struct{ queue, sql string }
 
-var repairs = []repair{messageRepairs, {queue: "comitia_creator_repairs", sql: creatorRepair}}
-
-var creatorRepair = `INSERT OR IGNORE INTO context_creators
-SELECT p.context_id,g.id,g.parent_grant_id
-FROM comitia_creator_repairs r CROSS JOIN context_parents p ON p.context_id=r.context_id
-JOIN grants g ON g.id=(
- SELECT g2.id FROM grants g2 JOIN grants source ON source.id=g2.parent_grant_id
- WHERE g2.context_id=p.context_id AND g2.session_id=p.creator_session_id AND g2.issuer_session_id=p.creator_session_id
- AND source.context_id=p.parent_context_id ORDER BY ` + sortableTime("g2.created_at") + `,g2.id LIMIT 1
-)`
+var repairs = []repair{messageRepairs, creatorRepairs}
 
 func schemaGeneration(schema string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(schema))) }
 
