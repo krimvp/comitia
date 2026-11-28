@@ -110,5 +110,5 @@ func renewedMessage(m model.Message) bool {
 		return false
 	}
 	var p schema.TaskEventPayload
-	return json.Unmarshal(m.Envelope.Payload, &p) == nil && p.Kind == "renewed"
+	return json.Unmarshal(m.Envelope.Payload, &p) == nil && p.Kind == schema.TaskEventRenewed
 }

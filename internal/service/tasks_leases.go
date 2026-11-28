@@ -156,7 +156,7 @@ func (s *Service) changeLease(ctx context.Context, raw, taskID, claimToken strin
 			return e
 		}
 		now := s.now().UTC()
-		if t.Status != model.TaskLeased || t.LeaseOwnerSessionID != a.session.ID || t.LeaseVersion != version || t.LeaseExpiresAt == nil || !t.LeaseExpiresAt.After(now) || subtle.ConstantTimeCompare([]byte(t.LeaseTokenHash), []byte(tokenHash(claimToken))) != 1 {
+		if !liveLease(t, a.session.ID, version, claimToken, now) {
 			return model.ErrStaleClaim
 		}
 		if complete {
@@ -176,7 +176,7 @@ func (s *Service) changeLease(ctx context.Context, raw, taskID, claimToken strin
 		if e := w.PutTask(t); e != nil {
 			return e
 		}
-		kind := "renewed"
+		kind := schema.TaskEventRenewed
 		if complete {
 			kind = "completed"
 		}
@@ -196,6 +196,31 @@ func (s *Service) changeLease(ctx context.Context, raw, taskID, claimToken strin
 	}
 	s.notifyTaskEvent(eventContext)
 	return c, e
+}
+
+// liveLease reports whether sid holds t's current, unexpired lease under the
+// given version and claim token.
+func liveLease(t model.Task, sid string, version int64, claimToken string, now time.Time) bool {
+	return t.Status == model.TaskLeased && t.LeaseOwnerSessionID == sid && t.LeaseVersion == version && t.LeaseExpiresAt != nil && t.LeaseExpiresAt.After(now) && subtle.ConstantTimeCompare([]byte(t.LeaseTokenHash), []byte(tokenHash(claimToken))) == 1
+}
+
+// checkTaskFence admits a fenced message only from the live holder of the
+// task's current lease in context cid.
+func (s *Service) checkTaskFence(r model.ReadStore, sid, cid string, f model.TaskFence) error {
+	t, e := r.Task(f.TaskID)
+	if errors.Is(e, model.ErrNotFound) {
+		return model.ErrForbidden
+	}
+	if e != nil {
+		return e
+	}
+	if t.ContextID != cid {
+		return model.ErrForbidden
+	}
+	if !liveLease(t, sid, f.LeaseVersion, f.ClaimToken, s.now().UTC()) {
+		return model.ErrStaleClaim
+	}
+	return nil
 }
 
 // A lease whose holder session was revoked, expired or lost claim on the

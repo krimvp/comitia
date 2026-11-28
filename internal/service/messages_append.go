@@ -227,19 +227,5 @@ func (s *Service) validateTaskFence(w model.WriteStore, raw, cid string, envelop
 	if e != nil {
 		return e
 	}
-	t, e := w.Task(f.TaskID)
-	if errors.Is(e, model.ErrNotFound) {
-		return model.ErrForbidden
-	}
-	if e != nil {
-		return e
-	}
-	if t.ContextID != cid {
-		return model.ErrForbidden
-	}
-	now := s.now().UTC()
-	if t.Status != model.TaskLeased || t.LeaseOwnerSessionID != a.session.ID || t.LeaseVersion != f.LeaseVersion || t.LeaseExpiresAt == nil || !t.LeaseExpiresAt.After(now) || subtle.ConstantTimeCompare([]byte(t.LeaseTokenHash), []byte(tokenHash(f.ClaimToken))) != 1 {
-		return model.ErrStaleClaim
-	}
-	return nil
+	return s.checkTaskFence(w, a.session.ID, cid, *f)
 }
