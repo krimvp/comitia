@@ -61,7 +61,9 @@ func TaskStatusChild(env *model.MessageEnvelope) (string, error) {
 
 // The child context must be a direct child of the current context. The sender
 // needs no access to the child; readers still need a grant to open it.
-func ValidateTaskStatusReferences(r model.ReadStore, cid string, env *model.MessageEnvelope) error {
+func ValidateTaskStatusReferences(r interface {
+	Context(string) (model.WorkContext, error)
+}, cid string, env *model.MessageEnvelope) error {
 	childID, err := TaskStatusChild(env)
 	if err != nil || childID == "" {
 		return err
