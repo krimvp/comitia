@@ -196,6 +196,10 @@ func TestSessionsDirectoryDefaultsAndPrivacy(t *testing.T) {
 	if err := os.Mkdir(unsafe, 0755); err != nil {
 		t.Fatal(err)
 	}
+	// A restrictive umask can turn the public test directory into a private one.
+	if err := os.Chmod(unsafe, 0755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := privateSessionsDir(unsafe); err == nil {
 		t.Fatal("accepted public directory")
 	}

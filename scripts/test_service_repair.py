@@ -51,8 +51,9 @@ class LinuxRepairTest(helpers.Base):
         self.root = self.home/'.local/share/comitia'
         self.install(names=[])
         unit = self.home/'.config/systemd/user/comitia.service'
-        result = subprocess.run(['systemd-analyze', 'verify', '--man=no', str(unit)],
-                                env={**os.environ, 'SYSTEMD_LOG_LEVEL': 'debug'}, capture_output=True, text=True)
+        result = subprocess.run(['systemd-analyze', '--user', 'verify', '--man=no', str(unit)],
+                                env={**os.environ, 'XDG_RUNTIME_DIR': self.tmp.name, 'SYSTEMD_LOG_LEVEL': 'debug'},
+                                capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         command = next(line.split('Command Line: ', 1)[1] for line in (result.stdout+result.stderr).splitlines()
                        if 'Command Line: /usr/bin/env -- ' in line)
