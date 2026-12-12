@@ -140,24 +140,29 @@ func messageQuery(cid, sid string, after int64, limit int, f model.MessageFilter
 	case f.Schema != "", len(f.Schemas) != 0:
 		index = "message_filters_schema"
 	}
-	if index != "" {
+	if f.ReplyTo != "" {
+		// Seek the parent's replies after the cursor before testing other filters.
+		// A schema-first scan walks unrelated discussions and rebuilds the list
+		// of all replies to the parent for every page, even near the tail.
+		from := "FROM message_replies reply INDEXED BY message_replies_lookup CROSS JOIN messages m ON m.id=reply.message_id"
+		if index != "" {
+			from += " CROSS JOIN message_filters p ON p.message_id=reply.message_id"
+		}
+		query = strings.Replace(query, "FROM messages m", from, 1)
+		where, order, args = "reply.context_id=? AND reply.reply_to=? AND reply.seq>?", "reply.seq", []any{cid, f.ReplyTo, after}
+	} else if index != "" {
 		query = strings.Replace(query, "FROM messages m", "FROM message_filters p INDEXED BY "+index+" CROSS JOIN messages m ON m.id=p.message_id", 1)
 		where, order = "p.context_id=? AND p.seq>?", "p.seq"
+	}
+	if index != "" {
 		for _, field := range []struct{ column, value string }{{"task_id", f.TaskID}, {"sender", f.FromInstance}, {"schema", f.Schema}} {
 			if field.value != "" {
 				where += " AND p." + field.column + "=?"
 				args = append(args, field.value)
 			}
 		}
-		if f.ForInstance != "" {
-			where += ` AND EXISTS (SELECT 1 FROM message_recipients r WHERE r.message_id=p.message_id AND ((r.kind='broadcast' AND r.recipient='') OR (r.kind='session' AND r.recipient=?) OR (r.kind='instance' AND r.recipient=?)))`
-			args = append(args, sid, f.ForInstance)
-			if f.StrictRecipients {
-				where += " AND " + strictRecipientSessions("e.envelope")
-				args = append(args, sid)
-			}
-		}
-	} else if f.ForInstance != "" && !model.ScopedMessageFilters(f) {
+	}
+	if f.ForInstance != "" && index == "" && !model.ScopedMessageFilters(f) {
 		// The routing classes are disjoint. Bound each ordered seek before
 		// merging, so a small page does not materialize all eligible history.
 		recipients := `SELECT message_id,seq FROM (SELECT message_id,seq FROM message_recipients WHERE context_id=? AND seq>? AND kind='broadcast' AND recipient='' ORDER BY seq LIMIT ?)
@@ -185,7 +190,7 @@ UNION ALL SELECT message_id,seq FROM (SELECT message_id,seq FROM message_recipie
 		query = strings.Replace(query, "FROM messages m", "FROM ("+recipients+") p CROSS JOIN messages m ON m.id=p.message_id", 1)
 		where, order, args = "1=1", "p.seq", recipientArgs
 	} else if f.ForInstance != "" {
-		// Scoped selectors below must run before any limit. Bounding recipient
+		// Other message selectors must run before any limit. Bounding recipient
 		// candidates first could omit a later match and falsely advance the scan.
 		where += ` AND EXISTS (SELECT 1 FROM message_recipients r WHERE r.message_id=m.id AND ((r.kind='broadcast' AND r.recipient='') OR (r.kind='session' AND r.recipient=?) OR (r.kind='instance' AND r.recipient=?)))`
 		args = append(args, sid, f.ForInstance)
@@ -211,10 +216,6 @@ UNION ALL SELECT message_id,seq FROM (SELECT message_id,seq FROM message_recipie
 	if f.FromSession != "" {
 		where += " AND m.session_id=?"
 		args = append(args, f.FromSession)
-	}
-	if f.ReplyTo != "" {
-		where += " AND m.id IN (SELECT message_id FROM message_replies WHERE context_id=? AND reply_to=?)"
-		args = append(args, cid, f.ReplyTo)
 	}
 	if f.ThreadID != "" {
 		// Drive each recursion step from the frontier so it seeks replies by

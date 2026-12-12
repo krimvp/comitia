@@ -209,6 +209,55 @@ func TestThreadFilterSeeksRepliesByParent(t *testing.T) {
 	}
 }
 
+func TestDirectReplyReplaySeeksParentAndCursor(t *testing.T) {
+	f := setup(t, ":memory:")
+	defer f.store.Close()
+	ctx := context.Background()
+	writer := messageWorker(t, f, "reply-writer", f.context.ID)
+	root, err := f.svc.AppendMessage(ctx, f.admin.Token, f.context.ID, model.MessageInput{DedupeKey: "root", Body: "question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendReply := func(key string, replyTo string) model.Message {
+		t.Helper()
+		m, err := f.svc.AppendMessage(ctx, writer.Token, f.context.ID, model.MessageInput{
+			DedupeKey: key, Body: key, Envelope: &model.MessageEnvelope{
+				Schema: "comitia.discussion.v1", ReplyTo: replyTo,
+				RecipientSessionIDs: []string{f.admin.Session.ID},
+				Payload:             json.RawMessage(`{}`),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := appendReply("first", root.ID)
+	appendReply("nested", first.ID)
+	last := appendReply("last", root.ID)
+	filter := model.MessageFilters{
+		ReplyTo: root.ID, Schema: "comitia.discussion.v1", FromSession: writer.Session.ID,
+		ForInstance: "factory-run", StrictRecipients: true,
+	}
+	page, err := f.svc.ReplayMessagesPage(ctx, f.admin.Token, f.context.ID, first.Sequence, 1, filter)
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].ID != last.ID || page.HasMore || page.ScannedThrough != last.Sequence {
+		t.Fatalf("direct reply page: %+v %v", page, err)
+	}
+	if err := f.store.View(ctx, func(r model.ReadStore) error {
+		q := &filterPlanQuery{Querier: sqlstore.TxQuerier(r.(*sqlstore.TxStore))}
+		_, err := sqlstore.NewTxStore(q).Messages(f.context.ID, f.admin.Session.ID, first.Sequence, 1, filter)
+		if err != nil {
+			return err
+		}
+		if len(q.plans) == 0 || !strings.Contains(q.plans[0], "message_replies_lookup (context_id=? AND reply_to=? AND seq>?)") {
+			t.Fatalf("direct replies should seek by parent and cursor before other filters:\n%s", strings.Join(q.plans, "\n"))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Large star and chain threads keep the seeking plan and return only the
 // tail; the plan, not wall-clock time, is the scaling contract.
 func TestThreadFilterScalesWithThreadShape(t *testing.T) {
