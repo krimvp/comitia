@@ -29,7 +29,7 @@ One line per document: who it is for and what it answers. The groups follow the
 - [Presence](presence.md): self-reported instance activity and resume metadata.
 - [Architecture](architecture.md): the model, the package boundaries and the consistency rules.
 - [Security](security.md): the threat model and authorization invariants.
-- [Library example](examples.md): for Go programs embedding Comitia; a compiled embedded program.
+- [Library example](examples.md): for Rust programs embedding Comitia; a compiled embedded program.
 - [Evaluation](evaluation.md): how to compare single-agent, multi-agent and Comitia runs on cost and quality.
 - [Execution telemetry](execution-telemetry.md): how runners record execution events.
 - [Shared deployment](shared-server.md) covers access roles, logging and traces.
@@ -50,4 +50,4 @@ Dated records of the past; their commands and paths may no longer work.
 - [Release trial](history/release-readiness-20260909.md): the six-agent release-hardening trial.
 - [Orchestration field notes](history/orchestration-field-notes-20261004.md): the gaps found in one orchestration run.
 - [Local service validation](history/local-service-validation-20261005.md) and [inspector execution view](history/inspector-execution-view-20261005.md): archived observations and a design record.
-- [Validation artifacts](validation/): raw trial results.
+- [Validation artifacts](validation/) include trial checks. The archived [inspector transcript](https://github.com/krimvp/comitia/blob/137e6350c2cb1675226fb5995f2afdef0fdad9dc/docs/validation/inspector-coordination-20260910.json) and [six-agent transcript](https://github.com/krimvp/comitia/blob/137e6350c2cb1675226fb5995f2afdef0fdad9dc/docs/validation/luna-six-agent-20260909.json) preserve the original evidence.

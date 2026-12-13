@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -11,8 +12,16 @@ ROOT = Path.home() / 'Library/Application Support/Comitia'
 BINARY = ROOT / 'bin/comitia'
 CONFIG = ROOT / 'service.json'
 
+def private_file(path):
+    fd = os.open(Path(path).expanduser(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RuntimeError('Credential file must be owned by you with mode 0600.')
+        return json.load(stream)
+
 def credential(path):
-    document = json.loads(Path(path).expanduser().read_text())
+    document = private_file(path)
     return document.get('credential', document)['Token']
 
 def main():
@@ -74,25 +83,20 @@ def main():
     if args and args[0] == '--session-file':
         if len(args)<3: raise RuntimeError('Usage: comitia --session-file PATH COMMAND [FLAGS]')
         session_file,args = args[1],args[2:]
-    # Only flags before the subcommand are global; message bodies are data.
-    global_flags = set()
-    index = 0
-    while index < len(args) and args[index].startswith('-'):
-        option = '--' + args[index].split('=', 1)[0].lstrip('-')
-        global_flags.add(option)
-        index += 1 if '=' in args[index] or option in ('--help', '--h') else 2
-    explicit_db = '--db' in global_flags
-    explicit_server = '--server-url' in global_flags
-    if index < len(args) and args[index] in ('ws', 'join', 'post', 'view', 'decide', 'resolve', 'release', 'wait'):
-        raise RuntimeError('That command belongs to the legacy embedded board. For new work use comitia new-session, then the HTTP session API. Existing board runs must keep their original binary/database.')
+    # Global options can follow the subcommand. Never let a selected session
+    # supply credentials for a caller-controlled endpoint or local database.
+    global_flags = {arg.split('=', 1)[0].lstrip('-') for arg in args if arg.startswith('-')}
+    explicit_db = bool(global_flags & {'db', 'sqlite-path', 'config', 'postgres-url-file'})
+    explicit_server = 'server-url' in global_flags
     if explicit_db and not explicit_server:
         env.pop('COMITIA_SERVER_URL', None)
     else:
         env['COMITIA_SERVER_URL'] = env.get('COMITIA_SERVER_URL') or default_server
     if session_file:
-        session = json.loads(Path(session_file).expanduser().read_text())
+        session = private_file(session_file)
         selected_server = session.get('server_url', default_server)
-        if explicit_server or explicit_db or '--credential' in global_flags or env.get('COMITIA_SERVER_URL') != selected_server:
+        if (explicit_server or explicit_db or env.get('COMITIA_SERVER_URL') != selected_server
+                or global_flags & {'credential', 'credential-file', 'bootstrap-credential', 'identity-policy', 'production'}):
             raise RuntimeError('Session files are pinned to their server. Do not combine one with an endpoint/database override.')
         env['COMITIA_CREDENTIAL'] = session.get('credential', session)['Token']
     os.execve(str(BINARY), [str(BINARY), *args], env)

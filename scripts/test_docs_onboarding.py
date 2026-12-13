@@ -27,15 +27,15 @@ def block(text, marker, language='sh'):
 class OnboardingContracts(unittest.TestCase):
     def test_portable_connections_and_demo_handoff(self):
         guide = read('docs/CONNECTING.md')
-        for name in ('comitia-client', 'comitia-local', 'demo-mcp', 'COMITIA_MCP_URL'):
+        for name in ('comitia-client', 'comitia-local', 'demo-mcp', '--server-url', '/mcp', 'Authorization bearer header'):
             self.assertIn(name, guide)
         self.assertNotRegex(guide, r'/opt/comitia|already configured')
         self.assertIn('agent_json', read('docs/USING-COMITIA.md'))
         self.assertIn('credential-file', guide)
-        forwarding = block(guide, 'forward **both** ports')
-        self.assertIn('-L 18390:127.0.0.1:8390', forwarding)
-        self.assertIn('-L 18391:127.0.0.1:8391', forwarding)
-        self.assertIn('http://127.0.0.1:18391/mcp', guide)
+        forwarding = block(guide, '## Manual connection')
+        self.assertIn('-L 127.0.0.1:18390:127.0.0.1:8390', forwarding)
+        self.assertIn('http://127.0.0.1:18390', guide)
+        self.assertIn('["mcp"]', guide)
 
     def test_schema_rules_have_one_owner(self):
         guide = read('docs/USING-COMITIA.md')
@@ -49,12 +49,10 @@ class OnboardingContracts(unittest.TestCase):
     def test_complete_renewal_pair(self):
         guide = read('docs/task-validation.md')
         recipe = block(guide, '## Complete lease loop')
-        self.assertIn('task-create', recipe)
-        self.assertIn('task-claim', recipe)
-        self.assertIn('task-renew', recipe)
-        self.assertIn('task-complete', recipe)
-        self.assertEqual(recipe.count("jq -r '.Token'"), 2)
-        self.assertEqual(recipe.count("jq -r '.Task.LeaseVersion'"), 2)
+        for op in ('tasks/create', 'tasks/claim', 'tasks/renew', 'tasks/complete'):
+            self.assertIn(op, recipe)
+        self.assertEqual(recipe.count("claim_token:.token"), 2)
+        self.assertEqual(recipe.count("lease_version:.task.lease_version"), 2)
         self.assertIn('86400', guide)
 
     def test_wait_and_prune_capabilities(self):
@@ -85,7 +83,7 @@ class OnboardingContracts(unittest.TestCase):
         self.assertIn('docs/local-service.md', start)
         self.assertNotIn('install_linux_service.py', start, 'manual install steps belong in the docs')
 
-    @unittest.skipUnless(shutil.which('go') and shutil.which('jq'), 'go and jq are required for executable recipes')
+    @unittest.skipUnless(shutil.which('cargo') and shutil.which('jq'), 'cargo and jq are required for executable recipes')
     def test_executable_demo_and_lease_recipe(self):
         using = read('docs/USING-COMITIA.md')
         setup = block(using, '## Isolated demo')
@@ -94,7 +92,7 @@ class OnboardingContracts(unittest.TestCase):
         macos = block(read('docs/local-sessions.md'), '## Connect two harnesses')
         assignment = json.loads(block(using, '## Addressed messages', 'json'))
         assignment_template = shlex.quote(json.dumps(assignment))
-        mcp_steps = []
+        mcp_steps = [': >"$demo/mcp.token"']
         table = read('docs/task-validation.md')
         for name in ('create_task', 'claim_task', 'renew_task', 'complete_task'):
             arguments = json.loads(re.search(r'\| `' + name + r'` \| `(.*?)`', table)[1])
@@ -102,25 +100,22 @@ class OnboardingContracts(unittest.TestCase):
                        'params': {'name': name, 'arguments': arguments}}
             raw = shlex.quote(json.dumps(request))
             mcp_steps.append(f"printf 'MCP {name}\\n' >&2")
-            mcp_steps.append(f"mcp_json=$(printf '%s' {raw} | jq -c --arg context \"$context_id\" --arg task \"${{mcp_task_id:-}}\" --arg token \"${{mcp_token:-}}\" "
+            mcp_steps.append(f"mcp_json=$(printf '%s' {raw} | jq -c --arg context \"$context_id\" --arg task \"${{mcp_task_id:-}}\" --rawfile token \"$demo/mcp.token\" "
                              "'walk(if type == \"string\" then if . == \"CONTEXT_ID\" then $context elif . == \"TASK_ID\" then $task elif . == \"CLAIM_TOKEN\" or . == \"NEW_TOKEN\" then $token else . end else . end)' "
                              "| demo_call)")
             mcp_steps.append("printf '%s' \"$mcp_json\" | jq -e '.result.isError != true and .result.structuredContent.result != null' >/dev/null")
             if name == 'create_task':
                 mcp_steps.append('mcp_task_id=$(printf "%s" "$mcp_json" | jq -r .result.structuredContent.result.ID)')
             elif name in ('claim_task', 'renew_task'):
-                mcp_steps.append('mcp_token=$(printf "%s" "$mcp_json" | jq -r .result.structuredContent.result.Token)')
+                mcp_steps.append('printf "%s" "$mcp_json" | jq -jr .result.structuredContent.result.Token >"$demo/mcp.token"')
             else:
                 mcp_steps.append('test "$(printf "%s" "$mcp_json" | jq -r .result.structuredContent.result.Status)" = completed')
 
-        go_env = dict(os.environ, GOTOOLCHAIN='go1.24.13', GOFLAGS='-buildvcs=false')
-        caches = json.loads(subprocess.check_output(
-            ['go', 'env', '-json', 'GOMODCACHE', 'GOCACHE', 'GOROOT'], env=go_env, text=True))
         with tempfile.TemporaryDirectory(prefix='comitia-docs-') as home:
             env = {k: v for k, v in os.environ.items() if not k.startswith('COMITIA_')}
-            env.update(HOME=home, GOTOOLCHAIN='go1.24.13', GOFLAGS='-buildvcs=false', **caches)
-            env.update(PATH=str(Path(caches['GOROOT']) / 'bin') + os.pathsep + env.get('PATH', ''),
-                       GOPROXY='off', GOSUMDB='off')
+            env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
+            env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+            env.update(HOME=home, TMPDIR=home)
             # The documented launcher uses its saved credential, independent of the caller's environment.
             script = '\n'.join([
                 'set -eu', setup,
@@ -131,13 +126,14 @@ class OnboardingContracts(unittest.TestCase):
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"server_info\",\"arguments\":{}}}' | demo_call | jq -e '.result.structuredContent.result.features | length > 0' >/dev/null",
                 *mcp_steps,
                 lease,
-                'old_token=$(printf "%s" "$claim_json" | jq -r .Token)',
-                'old_version=$(printf "%s" "$claim_json" | jq -r .Task.LeaseVersion)',
-                'test "$old_token" != "$claim_token"',
-                'if "$demo/comitia" task-complete --task-id "$task_id" --claim-token "$old_token" --lease-version "$old_version" 2>"$demo/stale.log"; then exit 1; fi',
+                """jq -e --slurpfile first "$demo/claim.json" '
+                    .claim.token != $first[0].claim.token and
+                    .claim.task.lease_version > $first[0].claim.task.lease_version
+                    ' "$demo/renewed.json" >/dev/null""",
+                """if jq -c '.claim | {task_id:.task.id,claim_token:.token,lease_version:.task.lease_version}' "$demo/claim.json" |
+                    agent_call tasks/complete 2>"$demo/stale.log"; then exit 1; fi""",
                 'grep -q "stale task claim" "$demo/stale.log"',
-                'test "$(printf "%s" "$completed_json" | jq -r .Status)" = completed',
-                'test "$(printf "%s" "$claim_json" | jq -r .Task.LeaseVersion)" -lt "$lease_version"',
+                """jq -e '.task.status == "completed"' "$demo/completed.json" >/dev/null""",
                 # Install only the macOS wrapper's fixture files under the temporary HOME.
                 'mac_root="$HOME/Library/Application Support/Comitia"',
                 'mkdir -p "$mac_root/bin" "$mac_root/credentials"',
@@ -147,7 +143,9 @@ class OnboardingContracts(unittest.TestCase):
                 'printf "%s" "$owner_json" > "$mac_root/credentials/owner.json"',
                 '''jq -n --arg url "$COMITIA_SERVER_URL" '{server_url:$url}' > "$mac_root/service.json"''',
                 '''jq -n --arg id "$workspace_id" '{workspace_id:$id}' > "$mac_root/local-context.json"''',
+                'chmod 600 "$mac_root/credentials/owner.json"',
                 macos,
+                '''jq -e --arg task "$task_id" '.Task.ID == $task and (.Token | length > 0)' "$claim_file" >/dev/null''',
                 'test "$(jq -r .context_id "$file_a")" = "$(jq -r .context_id "$file_b")"',
                 f'''printf "%s" {assignment_template} | jq --arg task "$task_id" --arg recipient "$(printf "%s" "$session_b" | jq -r .session_id)" ' .task_id=$task | .recipient_session_ids=[$recipient]' > "$demo/assignment.json"''',
                 '"$local_wrapper" --session-file "$file_a" send --context-id "$context_id" --dedupe-key assignment --envelope-file "$demo/assignment.json" >/dev/null',

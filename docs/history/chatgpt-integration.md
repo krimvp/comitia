@@ -8,7 +8,7 @@
 Historical integration investigation, archived 2026-10-04. Deployment observations and
 external client restrictions below are a dated record, not current setup
 requirements. The current adapter implements stateless HTTP MCP; see
-[Connecting](../CONNECTING.md#remote-http-and-ssh-forwarding). OAuth work discussed
+[Connecting](../CONNECTING.md#http-mcp). OAuth work discussed
 below remains a separate proposal.
 
 Status: **Phase 1 complete and verified. Phase 2 blocked pending a decision.**
@@ -44,12 +44,8 @@ The plan assumes a `/mcp` HTTPS endpoint exists that a tunnel or proxy can front
 
 **It does not exist, and cannot be proxied.** Verified against the code:
 
-- `mcp/server.go` exposes exactly one entrypoint:
-  `func (s *Server) Serve(ctx, in io.Reader, out io.Writer) error` — **stdio only**.
-  There is no `net/http`, no SSE, no `text/event-stream` anywhere in the package.
-- `cmd/comitia/main.go` wires it as `Serve(ctx, os.Stdin, os.Stdout)`.
-- `httpapi/httpapi.go` serves only `/ui/` and paths under `/v1/`; anything else
-  404s. `grep -rn '"/mcp"' --include=*.go` returns nothing.
+- The CLI only offered the MCP stdio transport.
+- The HTTP listener served the inspector and REST endpoints.
 - Live probe: `POST /mcp` with a valid token → **404**. The 401 seen without a
   token is only because auth is evaluated before the path check.
 
@@ -97,13 +93,13 @@ participant over SSH. `codex` appears in `participants` and completes tasks.
 This is ChatGPT's *agent* participating in Comitia, not ChatGPT web.
 
 **B. Bearer-token MCP gateway (no OAuth).**
-Build `comitia mcp-http` — a small Go adapter that serves the existing
+Build `comitia mcp-http` — a small adapter that serves the existing
 `mcp.Server` over streamable HTTP per request (stateless: credential from the
 `Authorization` header, one JSON-RPC message per POST, Comitia keeps cursors
 server-side). Front it with Cloudflare Tunnel or nginx + TLS + allowlist + rate
 limit. Works for the Responses API, Agents SDK, Cursor, Claude app, and ChatGPT
 *if* its UI accepts a static token. Does **not** satisfy ChatGPT web's OAuth
-requirement. ~150 lines of Go plus proxy config.
+requirement.
 
 **C. B (transport) + OAuth 2.1 authorization server.**
 The only route that makes **ChatGPT web** a direct Comitia client. Requires

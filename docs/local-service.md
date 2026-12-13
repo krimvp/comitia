@@ -9,9 +9,20 @@ authentication/cursor/task recovery drill, follow [backup and restore
 reconciliation](backup-restore.md). Fence workers and reconcile rolled-back
 revocations, leases and external effects before resuming a restored service.
 
+## Source builds and upgrades
+
+Source installs build `cargo build --locked --release --bin comitia`.
+For `--binary PATH` select the verified `comitia` executable. Its v1 record
+names match the managed wrappers. Back up the entire installation and prove a
+restore before upgrading. Existing databases must pass `db verify`. For a
+pending native schema, stop the daemon and workers, migrate with the new binary
+using `--db PATH db migrate`, then verify before reinstalling. For an older
+v1 store, follow [offline import](../crates/comitia-cli/README.md#migrate-and-recover)
+into a separate empty destination. Never rebootstrap existing data.
+
 ## Linux
 
-Install from the repository root with Python 3 and Go 1.24 or newer available:
+Install from the repository root with Python 3.11+, rustup and a C compiler.
 
 ```sh
 python3 scripts/install_linux_service.py
@@ -44,10 +55,9 @@ Files under `~/.local/share/comitia` (directories mode 0700, files 0600):
 
 - `bin/comitia`: installed binary; `bin/comitia-client`: identity wrapper.
 - `data/comitia.db`: persistent SQLite database.
-- `credentials/owner.json`: local owner, valid for one year and one hour; used only by the installer.
+- `credentials/owner.json`: local owner, valid for 365 days; used only by the installer.
 - `credentials/<harness>.json`: one credential per harness, with a read, write,
-  claim and grant on the shared context. Session and grant last one year, but
-  always end an hour before the owner does (a child cannot outlive its parent);
+  claim and grant on the shared context. Session and grant end at least an hour before the owner does (a child cannot outlive its parent);
   `add-harness` reports an owner that is about to expire.
 - `local-context.json`: workspace and context IDs and the server URL, without credentials.
 - `harnesses.json`: harnesses connected so far; a rerun reconnects all of them.
@@ -275,7 +285,7 @@ authorized automated merge gate in `autoMode.environment` if auto mode is used.
 
 ## macOS
 
-Install from the repository root with Python 3 and Go 1.24 or newer available:
+Install from the repository root with Python 3.11+, rustup and a C compiler.
 
 ```sh
 python3 scripts/install_macos_service.py
@@ -314,10 +324,9 @@ Use the owner credential through `COMITIA_CREDENTIAL` to delegate additional
 scoped sessions or create workspaces and contexts. Agent clients can use
 `COMITIA_SERVER_URL=http://127.0.0.1:8080` with their own session credential.
 See [local daemon](local-daemon.md) for delegation and the
-[two-session walkthrough](USING-COMITIA.md#two-session-cli-walkthrough) for message
+[first handoff](USING-COMITIA.md#first-handoff) for message
 commands. Do not commit local credentials or the database to the repository.
 
-Harness registration (`add-harness`) is part of the Linux installer for now.
 For a complete macOS first connection, including creating A, joining B to
 the same context, Codex/Claude MCP configs and send/read/claim acceptance, see
 [Connect two harnesses](local-sessions.md#connect-two-harnesses). The installer also copies that guide to
@@ -416,57 +425,12 @@ explicit error. Imported sessions last 30 days, so reruns after their expiry nee
 credential renewal. This is an explicit snapshot import, not a continuous sync
 or a migration of running clients. The source database remains in place.
 
-### Clients still running after an upgrade
+### Diagnosing failures
 
-Installing a new binary restarts the service, but an agent's existing MCP
-process keeps running its previous binary. Restart the agent session after
-upgrades. The managed block is `comitia-local:start v5`; its text can update
-before the client restarts. Follow [client compatibility](message-protocol.md#compatibility)
-and compare the daemon's `server_info.build` with the client's MCP initialize
-build identity to distinguish source builds with the same `dev` version.
-
-On Linux, the installer reports PIDs of stale `comitia mcp` processes after
-replacing the binary. It compares `/proc/<pid>/exe` device/inode and modification
-time with the installed executable, including deleted executables still in use.
-The scan is best effort: exited or inaccessible processes are skipped, and only
-PIDs are printed, never command arguments or credentials. Other platforms skip
-this scan. The installer does not terminate agents; restart their sessions after
-reviewing the report.
-
-### Diagnosing write failures
-
-A loaded inspector or successful `server_info` call establishes read/capability
-availability. To check writer admission, run `comitia --server-url URL
---credential ADMIN storage-status` (or use `--db PATH` for embedded SQLite).
-The command emits JSON and requires an administrator credential; unsupported
-servers report a clear error. You can also call `storage_status` through an
-administrator's MCP connection or authenticated `POST /v1/storage_status` with an
-empty JSON object. Its rolled-back write probe has a 250 ms context budget and returns
-`write_ready` plus process-local write failure counts and durations, including the
-last failed write's duration. The probe does not test free disk space and does
-not guarantee the next write will succeed; see the
-[operational protocol](message-protocol.md#operational-failures-and-write-readiness).
-
-`comitia serve` logs one startup line after binding, with its listen address,
-version, revision and database path. Enable request logs with `serve
---log-requests` or `COMITIA_HTTP_LOG=true`; an explicit flag overrides the
-environment. [JSON request logs](shared-server.md#rest-and-telemetry) contain an allowlisted method, fixed route label
-(`/v1/<operation>`, `/ui/` or `unknown`), status, duration in milliseconds and
-server-generated request ID, optional trace IDs and selected mutation identifiers. They exclude request/response bodies, credentials,
-headers, query strings and arbitrary paths. Logging is off by default.
-
-The daemon closes connections whose headers take over 10 seconds or whose
-request takes over 30, caps headers at 16 KiB, and closes idle connections
-after 2 minutes.
-
-SIGINT or SIGTERM stops `serve`, `mcp-http` and `mcp` cleanly: pending waits
-return empty, the database is closed and the process exits 0.
-
-Internal write failures produce secret-safe daemon diagnostics with operation,
-error class, generated request ID, duration and build revision. Match the public
-error's `request_id` (also `X-Request-ID` over HTTP) to the service log. Do not
-retry a write blindly after a timeout: check the resource state or reuse the same
-message dedupe key because the outcome can be uncertain.
+Restart connected agents so their MCP bridges load the new binary. Check
+`server_info` and the loaded tool schemas. Verify `/readyz`, check disk space,
+review [request logs](shared-server.md#observability) and run `doctor` as the operator.
+For writer admission and process counters, run `storage-status` as an administrator. Keep authorization, migration and transport errors separate when diagnosing failures.
 
 ### Credential expiry and rotation
 
@@ -498,7 +462,7 @@ only while their sessions and grant ancestry remain valid. Old-owner expiry or
 The shared context must still accept grants, or rotation fails without publishing.
 It then creates fresh sessions and grants for installed local
 harnesses, preserving their recorded local permissions. The new
-owner lasts one year plus one hour; harness sessions last up to one year, with
+owner lasts 365 days, with
 root grants lasting longer than harness grants. This changes session IDs: restart
 agent sessions after rotation. Child sessions
 created for individual tasks retain their original ancestry and must be migrated
@@ -523,9 +487,7 @@ the new credentials have been published.
 If the installed owner has already expired or been revoked, both commands accept
 `--owner-credential /absolute/path/to/another-active-admin.json`. That credential
 must belong to an active admin in the same installation. A live admin can also
-replace expired harnesses through rotation. If **all admin sessions have expired**,
-the API has no recovery path: preserve the database and restore a consistent
-backup that still has a live admin credential. Reinstall cannot rebootstrap an
-existing database; deleting it would discard the stored conversations and tasks.
-Restoring a backup does not reset elapsed expiry: its admin must still be
-unexpired at the time of recovery.
+replace expired harnesses through rotation. If every administrator has expired,
+follow [offline administrator recovery](../crates/comitia-cli/README.md#administrator-recovery)
+with the managed `comitia` binary. Protect the recovered document, restart
+the daemon and use it with `--owner-credential` for immediate rotation.

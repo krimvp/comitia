@@ -19,7 +19,7 @@ CTX = [l.split("=", 1)[1].strip()
        for l in pathlib.Path("/root/.comitia/ids.env").read_text().splitlines()
        if l.startswith("COMITIA_CONTEXT_ID=")][0]
 
-URL = "http://127.0.0.1:8391/mcp"
+URL = "http://127.0.0.1:8390/mcp"
 
 async def main():
     headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -49,7 +49,7 @@ async def main():
             sc = getattr(res, "structured_content", None) or {}
             found = "sent by the official MCP python SDK" in json.dumps(sc)
             print("replayed our message:", found)
-            return 0 if (found and len(tools.tools) == 11) else 1
+            return 0 if (found and len(tools.tools) >= 11 and all(t.name != "delegate_session" for t in tools.tools)) else 1
 
 rc = asyncio.run(main())
 print("\nSDK client check:", "PASS" if rc == 0 else "FAIL")

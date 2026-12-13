@@ -3,7 +3,11 @@ mod inspector;
 mod listener;
 mod mcp;
 mod wire;
-pub use mcp::mcp;
+pub use mcp::{mcp, mcp_with_sessions};
+
+pub fn legacy_response(route: &str, input: Value) -> Result<Value, Error> {
+    wire::translate(route, input, false)
+}
 mod server;
 pub use server::serve;
 pub use wire::decode as decode_request;
@@ -28,6 +32,7 @@ struct Remote<'a> {
     client: Client,
     url: Url,
     token: &'a str,
+    sessions: Option<&'a std::path::Path>,
 }
 
 fn valid_token(token: &str) -> bool {
@@ -62,7 +67,12 @@ impl<'a> Remote<'a> {
             .redirect(redirect::Policy::none())
             .build()
             .map_err(|_| Error::Internal)?;
-        Ok(Self { client, url, token })
+        Ok(Self {
+            client,
+            url,
+            token,
+            sessions: None,
+        })
     }
 
     async fn call(&self, name: &str, body: Value) -> Result<Value, Error> {

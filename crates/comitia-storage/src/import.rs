@@ -1,4 +1,4 @@
-//! Copy a verified offline Go snapshot to an empty Rust store in one transaction.
+//! Copy a verified offline legacy snapshot to an empty Rust store in one transaction.
 use super::*;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};

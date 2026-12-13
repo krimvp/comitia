@@ -158,11 +158,37 @@ async fn process(
     if matches!(route, "unknown" | "readyz" | "healthz") {
         return Err(Error::NotFound);
     }
+    if route == "mcp" {
+        if parts.headers.contains_key(header::ORIGIN) {
+            return Err(Error::Forbidden);
+        }
+        if parts.headers.contains_key("mcp-protocol-version")
+            && one(&parts.headers, "mcp-protocol-version") != Some(crate::mcp::PROTOCOL)
+        {
+            return Err(Error::Invalid);
+        }
+    }
     let canonical = one(&parts.headers, wire::WIRE) == Some(wire::CANONICAL);
     let bytes = timeout(Duration::from_secs(10), to_bytes(body, wire::MAX_BODY))
         .await
         .map_err(|_| Error::Invalid)?
         .map_err(|_| Error::Invalid)?;
+    if route == "mcp" {
+        return match timeout(
+            Duration::from_secs(65),
+            crate::mcp::http(service, raw, &bytes),
+        )
+        .await
+        {
+            Ok(Ok(Some(reply))) => Ok(Json(reply).into_response()),
+            Ok(Ok(None)) => Ok(StatusCode::ACCEPTED.into_response()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Ok(failure(
+                id,
+                (StatusCode::SERVICE_UNAVAILABLE, "deadline_exceeded"),
+            )),
+        };
+    }
     let input = wire::request(route, wire::decode(&bytes)?)?;
     let out = match timeout(Duration::from_secs(65), service.call(raw, route, input)).await {
         Ok(value) => value?,
@@ -187,6 +213,7 @@ pub(super) async fn handle(
     let asset = crate::inspector::asset(req.uri().path());
     let route = match req.uri().path() {
         _ if asset.is_some() => "inspector",
+        "/mcp" => "mcp",
         "/healthz" => "healthz",
         "/readyz" => "readyz",
         raw => raw

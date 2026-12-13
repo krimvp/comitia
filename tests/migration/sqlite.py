@@ -1,11 +1,11 @@
-"""Cross-check the Rust reader on real Go SQLite snapshots. Uses only disposable state."""
+"""Cross-check the Rust reader on real legacy SQLite snapshots. Uses only disposable state."""
 
 import argparse
 from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
-import secrets
+from fixture import snapshot_v1
 import sqlite3
 import subprocess
 import tempfile
@@ -21,25 +21,12 @@ def contract(db):
         }
 
 
-def exercise(go, rust, root):
-    db = root / "Go snapshot.db"
-    env = {"HOME": str(root), "COMITIA_DB": str(db),
-           "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)}
-    owner = subprocess.check_output([go, "bootstrap", "--name", "owner", "--ttl", "1h"],
-                                    env=env, timeout=15)
-    env = {"HOME": str(root), "COMITIA_DB": str(db),
-           "COMITIA_CREDENTIAL": json.loads(owner)["credential"]["Token"]}
-
-    def create(*args):
-        return json.loads(subprocess.check_output([go, *args], env=env, timeout=15))
-
-    workspace = create("workspace-create", "--name", "test")["ID"]
-    context = create("context-create", "--workspace-id", workspace, "--name", "private")["ID"]
-    create("send", "--context-id", context, "--dedupe-key", "one", "--body", "sensitive-body")
-
-    baseline = Path(__file__).resolve().parents[2] / "crates/comitia-sqlite/go-v1.json"
+def exercise(rust, root):
+    db = root / "Legacy snapshot.db"
+    fixture = snapshot_v1(db)
+    baseline = Path(__file__).resolve().parents[2] / "crates/comitia-sqlite/legacy-v1.json"
     if contract(db) != json.loads(baseline.read_text()):
-        raise AssertionError("Go SQLite contract changed. Review the reader before updating go-v1.json")
+        raise AssertionError("legacy SQLite contract changed. Review the reader before updating legacy-v1.json")
 
     def snapshot():
         return {f.name: hashlib.sha256(f.read_bytes()).digest() for f in root.iterdir()
@@ -51,7 +38,7 @@ def exercise(go, rust, root):
                                 capture_output=True, timeout=15, env={"HOME": str(root)})
         if before != snapshot():
             raise AssertionError("inspection changed the snapshot or created sidecars")
-        for private in [b"sensitive-body", env["COMITIA_CREDENTIAL"].encode(), bytes(db)]:
+        for private in [b"Please pause", fixture["owner"].encode(), bytes(db)]:
             if private in result.stdout + result.stderr:
                 raise AssertionError("private data in diagnostic output")
         if (result.returncode == 0) != success:
@@ -100,13 +87,12 @@ def exercise(go, rust, root):
                                 env={"HOME": str(root)}, capture_output=True, timeout=15)
         if result.returncode == 0 or target.exists() or before != snapshot():
             raise AssertionError(f"malformed revocation in {table} was not rejected cleanly")
-    print("Go SQLite snapshot, version, schema, repair, integrity and read-only checks passed")
+    print("legacy SQLite snapshot, version, schema, repair, integrity and read-only checks passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--go", required=True, type=Path)
-    parser.add_argument("--rust", required=True, type=Path)
+    parser.add_argument("--binary", required=True, type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        exercise(args.go.resolve(), args.rust.resolve(), Path(directory))
+        exercise(args.binary.resolve(), Path(directory))

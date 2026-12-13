@@ -5,12 +5,12 @@
 Two actual `gpt-5.6-sol` agents at low reasoning effort solved a constrained scheduling problem using Comitia for all substantive coordination. Both Comitia tasks reached `completed`. The agreed optimum, 10 time units, matched an independent exhaustive enumeration by the orchestrator.
 
 Tested source: `c8b6667f290a79372b0cd3537bb73950ed1695f8`.
-[CI run](https://github.com/krimvp/comitia/actions/runs/34280526428) passed `go vet ./...`, `go test -race ./...`, and the Linux binary build.
+[CI run](https://github.com/krimvp/comitia/actions/runs/34280526428) passed static analysis, race-enabled tests, and the Linux binary build.
 The downloaded artifact's SHA-256 matched GitHub's recorded digest.
 
 ## Actual topology
 
-This environment had no Go compiler. CI built the real Comitia binary, which ran locally. Localhost listeners were unreachable across separate tool executions, although a server and client worked inside one execution. The agent trial therefore used the supported embedded SQLite topology.
+This environment had no local compiler. CI built the real Comitia binary, which ran locally. Localhost listeners were unreachable across separate tool executions, although a server and client worked inside one execution. The agent trial therefore used the supported embedded SQLite topology.
 
 Each agent received its own read/write/claim credential scoped to one work context. A thin Python command wrapper invoked the real CLI for messages, claims, acknowledgements, and completion. It did not transport messages through files or access SQLite directly. The shared file was Comitia's own SQLite database. HTTP parity checks used the same database.
 

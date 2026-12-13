@@ -92,6 +92,7 @@ class DeployScriptsTest(unittest.TestCase):
         stale.chmod(0o644)
         result = self.run_script('bash', str(DEPLOY/'comitia-add-harness.sh'), 'codex.v2_x-1', 'read', '1')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('token-012', result.stdout + result.stderr)
         self.assertIn('https://comitia.example.com:8443/mcp', result.stdout)
         self.assertEqual(self.calls()[0][:3], ['delegate', '--name', 'codex.v2_x-1'])
         session = self.home/'sessions/codex.v2_x-1.json'
@@ -109,6 +110,7 @@ class DeployScriptsTest(unittest.TestCase):
         (self.home/'bootstrap.secret').write_text('bootstrap')
         result = self.run_script('bash', str(DEPLOY/'deploy-bootstrap.sh'))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('token-012', result.stdout + result.stderr)
         self.assertPrivate(self.home/'owner.json')
         result = self.run_script('bash', str(DEPLOY/'deploy-workspace.sh'))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -125,7 +127,8 @@ class DeployScriptsTest(unittest.TestCase):
         handout = self.home/'credentials.txt'
         self.assertPrivate(handout)
         self.assertIn('https://comitia.example.com:8443/mcp', handout.read_text())
-        self.assertIn('owner-token', handout.read_text())
+        self.assertNotIn('owner-token', handout.read_text() + result.stdout + result.stderr)
+        self.assertIn('owner.json', handout.read_text())
 
     def test_deploy_files_name_only_documentation_hosts(self):
         allowed = re.compile(r'^(127\.|0\.0\.0\.0$|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)')

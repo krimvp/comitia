@@ -6,7 +6,7 @@ import threading
 
 
 def exchange(command, frames, **kwargs):
-    # EOF starts bounded cancellation in the Go server. Wait for responses
+    # EOF starts bounded cancellation in the server. Wait for responses
     # before signalling EOF, even if a busy CI runner takes more than a second.
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, **kwargs) as proc:

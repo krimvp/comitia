@@ -7,7 +7,7 @@ set -euo pipefail
 umask 077
 
 NAME="${1:?usage: deploy-delegate.sh <harness-name> [perms] [hours]}"
-PERMS="${2:-read,write,claim,grant}"
+PERMS="${2:-read,write,claim}"
 HOURS="${3:-2160}"
 
 # The name becomes a file name under sessions/: no separators, no leading dot.
@@ -39,7 +39,6 @@ d = json.loads(pathlib.Path(os.environ["SESSION"]).read_text())
 print(f"{n}:")
 print("  principal id:", d["principal"]["ID"])
 print("  session id  :", d["credential"]["Session"]["ID"])
-print("  token       :", d["credential"]["Token"][:10] + "...")
 print("  expires     :", d["credential"]["Session"]["ExpiresAt"])
 for g in d.get("grants", []):
     print("  grant       :", g["ContextID"], "scope", g["Permissions"], "until", g["ExpiresAt"])

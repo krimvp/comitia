@@ -13,7 +13,7 @@ import sys
 
 import comitia_install as local
 
-FORMAT = 1
+FORMAT = 2
 CONFIG = ('local-context.json', 'harnesses.json', 'service.json', 'INSTALLATION.txt')
 
 
@@ -38,19 +38,16 @@ def copy_private(source, target, executable=False):
         shutil.copyfileobj(src, dst)
 
 
-def verify_database(database):
-    with readonly(database) as db:
-        if list(db.execute('PRAGMA integrity_check')) != [('ok',)]:
-            raise RuntimeError('SQLite integrity check failed')
-        if list(db.execute('PRAGMA foreign_key_check')):
-            raise RuntimeError('SQLite foreign key check failed')
+def rollback_floor(report):
+    info = report['server_info']
+    return {**info['build'], 'version': info['version'], 'schema': report['database']['version']}
 
 
 def checks(root, credential='owner', instance=''):
     """Authenticate against the clone, including effective ancestry, without network routing."""
     database = root/'data/comitia.db'
-    verify_database(database)
     context_id = json.loads((root/'local-context.json').read_text())['context_id']
+    schema = local.verify_database(root/'bin/comitia', database)
     run = local.runner(root/'bin/comitia', database)
     owner = root/'credentials/owner.json'
     local.validate_credential(run, owner)
@@ -72,9 +69,9 @@ def checks(root, credential='owner', instance=''):
     local.validate_credential(run, selected, context_id)
     secret = local.token(selected)
     info = run('server-info', token=local.token(owner))
-    messages = run('replay', '--context-id', context_id, '--limit', '1',
-                   '--agent-instance', instance, token=secret) or []
-    cursor = run('cursor', '--context-id', context_id, '--agent-instance', instance, token=secret)['sequence']
+    instance_args = ['--agent-instance', instance] if instance else []
+    messages = run('replay', '--context-id', context_id, '--limit', '1', *instance_args, token=secret) or []
+    cursor = run('cursor', '--context-id', context_id, *instance_args, token=secret)['sequence']
     # task-list is capped; get every task in this context rather than silently truncating leases.
     with readonly(database) as db:
         ids = [r[0] for r in db.execute('SELECT id FROM tasks WHERE context_id=? ORDER BY id', (context_id,))]
@@ -83,7 +80,7 @@ def checks(root, credential='owner', instance=''):
         task = run('task-get', '--task-id', task_id, token=secret)
         tasks.append({k: v for k, v in task.items() if k in (
             'ID', 'Status', 'LeaseOwnerSessionID', 'LeaseVersion', 'LeaseExpiresAt', 'lease_owner_instance')})
-    return {'integrity': 'ok', 'foreign_keys': 'ok', 'server_info': info,
+    return {'integrity': 'ok', 'foreign_keys': 'ok', 'server_info': info, 'database': schema,
             'context_id': context_id, 'credential': credential, 'agent_instance': instance,
             'unusable_credentials': unusable, 'message_sequences': [m['Sequence'] for m in messages],
             'cursor': cursor, 'tasks': tasks}
@@ -122,21 +119,15 @@ def snapshot(root, output, owner_credential=None, configs=()):
             saved_configs[name] = str(Path(source).absolute())
         database = destination/'data/comitia.db'
         database.parent.mkdir(mode=0o700)
-        fd = os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        with readonly(root/'data/comitia.db') as source, contextlib.closing(sqlite3.connect(database)) as target:
-            source.backup(target)
+        # The installed CLI checks the migration ledger and performs a
+        # consistent online snapshot, including writes still in the WAL.
+        run = local.runner(destination/'bin/comitia', root/'data/comitia.db')
+        run('db', 'backup', '--output', str(database))
         report = checks(destination)
-        # The drill can write presence. Fold its WAL into the clone; ship one portable DB.
-        with contextlib.closing(sqlite3.connect(database)) as db:
-            if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] != 0:
-                raise RuntimeError('Snapshot database checkpoint is busy')
-            if db.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
-                raise RuntimeError('Snapshot database could not leave WAL mode')
         files = {str(p.relative_to(destination)): digest(p) for p in sorted(destination.rglob('*')) if p.is_file()}
         manifest = {'format': FORMAT, 'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     'source_root': str(root), 'files': files, 'external_configs': saved_configs,
-                    'rollback_floor': report['server_info']['build'], 'checks': report}
+                    'rollback_floor': rollback_floor(report), 'checks': report}
         # The manifest is the completion marker; a partial bundle is not restorable.
         local.private_json(destination/'manifest.json', manifest)
         return {'snapshot': str(destination), 'checks': report}
@@ -181,9 +172,19 @@ def restore(bundle, output, credential='owner', instance=''):
         raise RuntimeError('Restore output must be separate from the installation and snapshot')
     destination = new_output(output)
     try:
-        for name in manifest['files']:
+        for name, expected in manifest['files'].items():
+            if name == 'data/comitia.db':
+                continue
             copy_private(bundle/name, destination/name, executable=name == 'bin/comitia')
+            if digest(destination/name) != expected:
+                raise RuntimeError(f'Snapshot changed during restore: {name}')
+        database = destination/'data/comitia.db'
+        database.parent.mkdir(mode=0o700)
+        run = local.runner(destination/'bin/comitia', database)
+        run('db', 'restore', '--source', str(bundle/'data/comitia.db'))
         report = checks(destination, credential, instance)
+        if rollback_floor(report) != manifest['rollback_floor']:
+            raise RuntimeError('Restored version or schema differs from the snapshot rollback floor')
         value = {'restored': str(destination), 'checks': report, 'reconciliation_required': True,
                  'snapshot_created_at': manifest['created_at'], 'rollback_floor': manifest['rollback_floor']}
         local.private_json(destination/'restore-report.json', value)

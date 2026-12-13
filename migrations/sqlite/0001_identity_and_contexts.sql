@@ -1,4 +1,4 @@
--- Foundation for importing Go identity and grant records. A context grant
+-- Foundation for importing legacy identity and grant records. A context grant
 -- references its ancestor by ID, even across a parent and child context.
 CREATE TABLE principals (
     id text PRIMARY KEY,

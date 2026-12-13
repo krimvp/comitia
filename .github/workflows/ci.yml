@@ -17,82 +17,12 @@ concurrency:
 # Every job runs on the shared self-hosted runner, so pull requests from forks
 # must not start them.
 jobs:
-  test:
+  build-and-test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: self-hosted
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Record source revision
-        # Same Revision/Dirty stamping as scripts/comitia_install.py build_flags,
-        # taken before later steps can leave files in the checkout.
-        run: |
-          dirty=false
-          test -z "$(git status --porcelain --untracked-files=all)" || dirty=true
-          echo "COMITIA_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "COMITIA_DIRTY=$dirty" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Go formatting check
-        run: |
-          gofmt -d .
-          test -z "$(gofmt -l .)"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-      - name: Inspector state and landing page tests
-        run: node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
-      - run: go vet ./...
-      - name: Documentation structure, onboarding, evaluation and installer tests
-        run: python3 -m unittest scripts/test_*.py
-      - run: go test -race -timeout 20m ./...
-
-      - name: Repeat race and crash recovery checks
-        # The pattern selects at least 30 tests in these packages; fail rather
-        # than repeat fewer if tests move or are renamed.
-        run: |
-          pattern='TestCrashRecovery|TestSecurity|TestSQLite'
-          packages='./pkg/comitia ./internal/service ./internal/sqlstore'
-          count=$(go test -list "$pattern" $packages | grep -c '^Test' || true)
-          if [ "$count" -lt 30 ]; then echo "only $count tests match $pattern in $packages; expected at least 30"; exit 1; fi
-          go test -race -timeout 20m -count=10 -run "$pattern" $packages
-      - name: Build Linux binary
-        run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-            -ldflags "-X github.com/krimvp/comitia/pkg/comitia.Revision=$COMITIA_REVISION -X github.com/krimvp/comitia/pkg/comitia.Dirty=$COMITIA_DIRTY" \
-            -o dist/comitia ./cmd/comitia
-          (cd dist && sha256sum comitia > comitia.sha256)
-      - name: Exercise public CLI, REST and MCP compatibility
-        run: python3 tests/conformance/run.py --binary "$PWD/dist/comitia"
-      - name: Multi-process stress (3 runs)
-        run: for run in 1 2 3; do python3 scripts/stress_agents.py --binary "$PWD/dist/comitia" --workers 12 --messages 100 >> dist/stress.json || exit 1; done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: comitia-linux-amd64
-          path: |
-            dist/comitia
-            dist/comitia.sha256
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: stress-results
-          path: dist/stress.json
-          if-no-files-found: error
-          retention-days: 7
-
-  rust-pilot:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: self-hosted
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Locate rustup or bootstrap it under the job temporary directory
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -110,6 +40,10 @@ jobs:
             echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
             echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           fi
+      - name: Record source revision
+        run: |
+          echo "COMITIA_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "COMITIA_BUILD_DIRTY=false" >> "$GITHUB_ENV"
       - name: Check the pinned Rust workspace
         run: |
           rustup show active-toolchain
@@ -117,16 +51,17 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           cargo build --locked -p comitia-cli
-      - name: Verify the Go SQLite contract
+          cargo run --locked -p comitia-service --example embedded
+      - name: Verify compatibility, identity and recovery
         run: |
-          go build -o "$RUNNER_TEMP/comitia-reference" ./cmd/comitia
-          python3 tests/migration/sqlite.py --go "$RUNNER_TEMP/comitia-reference" --rust target/debug/comitia-rs
+          python3 tests/migration/sqlite.py --binary target/debug/comitia-rs
           python3 tests/conformance/run.py --binary target/debug/comitia-rs
-          python3 tests/conformance/run.py --binary target/debug/comitia-rs --upgrade-from "$RUNNER_TEMP/comitia-reference"
+          python3 tests/conformance/run.py --binary target/debug/comitia-rs --import-v1
           python3 crates/comitia-http/test_redaction.py --binary target/debug/comitia-rs
           python3 tests/migration/native.py --binary target/debug/comitia-rs
           python3 tests/conformance/identity.py --binary target/debug/comitia-rs
           python3 deploy/rust/test_deploy.py
+          python3 -m unittest scripts/test_*.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -134,7 +69,9 @@ jobs:
         run: |
           npm ci --prefix pkg/httpapi/ui-tests/browser
           pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install --with-deps chromium
+          node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
           node --test crates/comitia-http/inspector.test.mjs
+          COMITIA_BROWSER_REQUIRED=1 COMITIA_BINARY="$PWD/target/debug/comitia" node --test pkg/httpapi/ui-tests/browser/*.test.mjs
       - name: Validate the Kubernetes chart
         run: |
           cd "$RUNNER_TEMP"
@@ -157,36 +94,22 @@ jobs:
             for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
           )
           export LD_LIBRARY_PATH="$pg/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-          python3 crates/comitia-postgres/test_postgres.py --pg-bin "$pg/usr/lib/postgresql/16/bin" --go "$RUNNER_TEMP/comitia-reference"
+          python3 crates/comitia-postgres/test_postgres.py --pg-bin "$pg/usr/lib/postgresql/16/bin"
 
-  inspector-browser:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: self-hosted
-    timeout-minutes: 30
-    env:
-      GOTOOLCHAIN: go1.24.13
-      GOFLAGS: -buildvcs=false
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: pkg/httpapi/ui-tests/browser/package-lock.json
-      - name: Install browser test dependencies
+      - name: Build and verify release binaries
         run: |
-          npm ci --prefix pkg/httpapi/ui-tests/browser
-          pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install --with-deps chromium
-      - name: Build inspector server
-        run: go build -o "$RUNNER_TEMP/comitia-inspector" ./cmd/comitia
-      - name: Inspector browser regressions
-        env:
-          COMITIA_BROWSER_REQUIRED: '1'
-        run: COMITIA_BINARY="$RUNNER_TEMP/comitia-inspector" node --test pkg/httpapi/ui-tests/browser/*.test.mjs
+          cargo build --locked --release -p comitia-cli
+          mkdir -p dist
+          cp target/release/comitia target/release/comitia-rs dist/
+          (cd dist && sha256sum comitia comitia-rs > checksums.sha256)
+          python3 tests/conformance/run.py --binary "$PWD/dist/comitia-rs" --stress
+          python3 scripts/stress_agents.py --binary "$PWD/dist/comitia" --workers 12 --messages 100 >dist/stress.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: comitia-linux-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   # The landing page's browser tests, as pages.yml runs them before
   # publishing, so a broken page fails the pull request instead of the deploy.

@@ -9,6 +9,7 @@ import runpy
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -506,7 +507,59 @@ class MacRepairTest(MacFixture):
 
 class MacDaemonTest(MacFixture):
     setUpClass = classmethod(helpers.RealBinaryTest.setUpClass.__func__)
-    tearDownClass = classmethod(helpers.RealBinaryTest.tearDownClass.__func__)
+
+    def test_local_session_and_incremental_board_import(self):
+        self.fake = self.binary
+        self.install_mac()
+        env = {k:v for k,v in os.environ.items() if not k.startswith('COMITIA_')}
+        service = plistlib.loads((self.home/'Library/LaunchAgents/com.comitia.server.plist').read_bytes())
+        daemon = subprocess.Popen(service['ProgramArguments'], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        self.addCleanup(daemon.wait, timeout=5)
+        self.addCleanup(daemon.terminate)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for _ in range(100):
+            try:
+                opener.open(f'http://127.0.0.1:{self.server_port}/readyz', timeout=0.1).close()
+                break
+            except OSError:
+                time.sleep(0.02)
+        else:
+            self.fail('daemon did not bind')
+
+        def run(*args):
+            result = subprocess.run([sys.executable,*args], text=True, capture_output=True, env=env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        client = self.root/'bin/comitia-local'
+        session = run(client, 'new-session', '--name', 'tester')
+        self.assertNotIn('credential', session)
+        self.assertEqual(helpers.mode(Path(session['session_file'])), 0o600)
+        contexts = run(client, '--session-file', session['session_file'], 'context-list')
+        self.assertEqual([c['ID'] for c in contexts], [session['context_id']])
+
+        legacy = self.home/'board.db'
+        with sqlite3.connect(legacy) as db:
+            db.executescript("""
+                CREATE TABLE workspaces(ref TEXT);
+                CREATE TABLE threads(ref TEXT);
+                CREATE TABLE claims(ref TEXT);
+                CREATE TABLE entries(seq INTEGER,id TEXT,workspace TEXT,author TEXT,type TEXT,created_at TEXT,
+                                     thread TEXT,to_list TEXT,body TEXT);
+                INSERT INTO workspaces VALUES('team');
+                INSERT INTO entries VALUES(1,'msg','team','writer','note','2026-01-01',NULL,'[]','original');
+            """)
+        args = (SCRIPTS/'import_legacy_board.py', legacy, '--label', 'migration')
+        first = run(*args)
+        self.assertEqual(first['imported'], 1)
+        self.assertEqual(run(*args)['imported'], 0)
+        self.assertEqual(helpers.mode(Path(first['archive'])/'state.json'), 0o600)
+        owner = local.token(self.root/'credentials/owner.json')
+        admin = local.runner(self.binary, self.root/'data/comitia.db')
+        replay = admin('replay', '--context-id', first['contexts']['team'], token=owner)
+        self.assertEqual(len(replay), 1)
+        self.assertIn('original', replay[0]['Body'])
 
     def test_removed_viewer_credential_is_revoked(self):
         self.fake = self.binary
@@ -538,7 +591,7 @@ class MacDaemonTest(MacFixture):
                     if server.poll() is not None:
                         self.fail('daemon exited before binding: '+server.stderr.read())
                     try:
-                        with opener.open(f'http://127.0.0.1:{port}/ui/', timeout=0.1) as response:
+                        with opener.open(f'http://127.0.0.1:{port}/readyz', timeout=0.1) as response:
                             self.assertEqual(response.status, 200)
                         break
                     except OSError:

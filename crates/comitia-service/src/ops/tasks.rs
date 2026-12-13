@@ -6,7 +6,7 @@ use subtle::ConstantTimeEq;
 const SELECT: &str = "SELECT id,context_id,title,body,status,lease_owner_session_id,lease_instance,lease_label,
     lease_version,lease_expires_at,lease_token_hash,created_at,updated_at,outcome_reason FROM tasks";
 
-// The aliases also accept compact receipts imported from the Go store.
+// The aliases also accept compact receipts imported from the legacy store.
 #[derive(Serialize, Deserialize)]
 struct Task {
     #[serde(alias = "ID")]
@@ -177,7 +177,7 @@ pub(super) async fn fence(
     Ok(())
 }
 
-// Go uses encoding/json's HTML-safe escaping when hashing operation tuples.
+// The v1 format uses HTML-safe escaping when hashing operation tuples.
 fn fingerprint(parts: Value) -> String {
     hash(
         &parts
@@ -307,7 +307,7 @@ struct PageCursor {
 
 impl PageCursor {
     // Rust storage uses fixed-width UTC timestamps for SQLite ordering.
-    // The Go cursor format instead removes trailing fractional zeroes.
+    // The legacy cursor format instead removes trailing fractional zeroes.
     fn encoded(&self) -> Result<String> {
         let wire = match self.created_at.strip_suffix('Z') {
             Some(t) if t.contains('.') => {

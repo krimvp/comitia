@@ -1,15 +1,15 @@
-//! Offline Go snapshot verification and a separate, version-fenced Rust database.
+//! Offline legacy snapshot verification and a separate, version-fenced Rust database.
 mod runtime;
-pub use runtime::{expected_history, is_native, migrate, native_status, open};
+pub use runtime::{expected_history, is_native, matches_checksum, migrate, native_status, open};
 
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::path::Path;
 
-const CONTRACT: &str = include_str!("../go-v1.json");
+const CONTRACT: &str = include_str!("../legacy-v1.json");
 const UNREADABLE: &str = "cannot read SQLite snapshot";
-const INCOMPATIBLE: &str = "SQLite schema differs from the supported Go baseline";
-const REPAIR: &str = "SQLite snapshot requires Go migration or repair";
+const INCOMPATIBLE: &str = "SQLite schema differs from the supported legacy baseline";
+const REPAIR: &str = "SQLite snapshot requires legacy migration or repair";
 const CORRUPT: &str = "SQLite integrity check failed";
 
 fn check_file(path: &Path) -> Result<(), &'static str> {
@@ -42,7 +42,7 @@ pub async fn inspect(path: &Path, verify: bool) -> Result<Value, &'static str> {
     Ok(json!({"backend":"sqlite", "schema_version":1, "verified":verify}))
 }
 
-/// Open and verify one immutable Go snapshot. Import reads this same handle.
+/// Open and verify one immutable legacy snapshot. Import reads this same handle.
 pub async fn snapshot(path: &Path, verify: bool) -> Result<SqliteConnection, &'static str> {
     check_file(path)?;
     let opts = SqliteConnectOptions::new()
@@ -65,7 +65,7 @@ pub async fn snapshot(path: &Path, verify: bool) -> Result<SqliteConnection, &'s
         _ => return Err("unsupported SQLite schema version"),
     }
 
-    // Go's user_version only fences incompatible writers. Schema additions,
+    // The legacy user_version only fences incompatible writers. Schema additions,
     // projections and historical repairs also change within that version.
     let matches: bool = sqlx::query_scalar(
         "WITH expected AS (SELECT value FROM json_each(?, '$.schema')),

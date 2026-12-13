@@ -34,14 +34,14 @@ NAME = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 BLOCK = re.compile(r'<!-- comitia-local:start(?: v\d+)? -->.*?<!-- comitia-local:end -->\n?', re.S)
 TOML_KEY = re.compile(r'''^\s*([A-Za-z0-9_-]+|'[^']*'|"(?:[^"\\]|\\.)*")\s*=''')
 ONE_YEAR = datetime.timedelta(hours=8760)
-# Children must expire before their parent; the owner outlives a full-year child by this margin.
+# Children must expire before their parent. Keep this margin on every delegation.
 MARGIN = datetime.timedelta(hours=1)
 SERVER = 'comitia'
 SKILL_VERSION = 1
 PERMISSIONS = ('read', 'write', 'claim', 'grant', 'admin', 'create')
 RECOVERY = ('Run rotate-credentials before owner expiry (macOS: --rotate-credentials), or use '
             '--owner-credential with another active admin. If all admin sessions have expired, '
-            'API recovery is unavailable; preserve the database and restore a backup with a live admin. '
+            'preserve the database and follow the offline recover-admin procedure. '
             'Reinstall cannot bootstrap an existing database.')
 INSTALL_LOCKS = threading.local()
 
@@ -146,7 +146,7 @@ def token(path):
     document = json.loads(Path(path).read_text())
     return document.get('credential', document)['Token']
 
-def build_flags():
+def build_metadata():
     revision, dirty = 'unknown', 'unknown'
     try:
         revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, check=True,
@@ -156,19 +156,55 @@ def build_flags():
         dirty = 'true' if status else 'false'
     except (OSError, subprocess.CalledProcessError):
         pass
-    return f'-X github.com/krimvp/comitia/pkg/comitia.Revision={revision} -X github.com/krimvp/comitia/pkg/comitia.Dirty={dirty}'
+    return {'COMITIA_BUILD_REVISION': revision, 'COMITIA_BUILD_DIRTY': dirty}
+
+def build_binary(*, release=True):
+    """Build the locked workspace CLI and discover its path from Cargo's output."""
+    env = {k:v for k,v in os.environ.items() if not k.startswith('COMITIA_')}
+    env.update(build_metadata())
+    args = ['cargo', 'build', '--locked', '--bin', 'comitia', '--message-format=json-render-diagnostics']
+    if release:
+        args.append('--release')
+    result = subprocess.run(args, cwd=REPO, check=True, stdout=subprocess.PIPE, text=True, env=env)
+    for line in result.stdout.splitlines():
+        artifact = json.loads(line)
+        if (artifact.get('reason') == 'compiler-artifact' and artifact['target']['name'] == 'comitia'
+                and artifact.get('executable')):
+            return Path(artifact['executable'])
+    raise RuntimeError('Cargo did not report the comitia executable')
+
+def verify_database(binary, database):
+    """Reject pending or incompatible schemas before activating a replacement."""
+    try:
+        status = runner(binary, database)('db', 'verify')
+        if (status.get('backend') != 'sqlite' or status.get('format') != 'rust'
+                or status.get('pending') != 0 or status.get('verified') is not True):
+            raise RuntimeError('Unrecognized SQLite schema')
+    except (RuntimeError, ValueError) as error:
+        raise RuntimeError('Cannot verify this installation with the new binary. Preserve a backup, '
+                           'check db status and perform any required migration offline before reinstalling.') from error
+    return status
+
+def verify_cli(binary, database):
+    # The installer consumes the public CLI record names. The companion
+    # comitia-rs binary intentionally emits different JSON for some commands.
+    info = runner(binary, database)('version')
+    if not isinstance(info, dict) or info.get('name') != 'comitia' or not info.get('version'):
+        raise RuntimeError('For --binary select the comitia executable built with cargo build --locked --release --bin comitia')
 
 def install_binary(root, source=None):
-    """Install bin/comitia from source, or build it from this checkout."""
+    """Stage a trusted executable and check the existing store before activation."""
     binary = root/'bin/comitia'
-    staged = root/'bin/comitia.new'
-    if source:
-        shutil.copy2(Path(source).resolve(), staged)
-    else:
-        subprocess.run(['go', 'build', '-ldflags', build_flags(), '-o', str(staged), './cmd/comitia'],
-                       cwd=REPO, check=True)
-    staged.chmod(0o700)
-    os.replace(staged, binary)
+    database = root/'data/comitia.db'
+    source = Path(source).resolve() if source else build_binary()
+    with tempfile.TemporaryDirectory(prefix='.install-', dir=binary.parent) as stage:
+        staged = Path(stage)/'comitia'
+        shutil.copyfile(source, staged)
+        staged.chmod(0o700)
+        verify_cli(staged, database)
+        if database.exists():
+            verify_database(staged, database)
+        os.replace(staged, binary)
     report_stale_mcp_clients(binary)
     return binary
 
@@ -199,7 +235,8 @@ def stale_mcp_clients(binary, proc_root=Path('/proc')):
             args = iter(argv[1:])
             command = None
             for arg in args:
-                if arg.split(b'=', 1)[0] in (b'--db', b'--server-url', b'--credential', b'--bootstrap-credential'):
+                if arg.split(b'=', 1)[0] in (b'--db', b'--sqlite-path', b'--server-url', b'--credential-file', b'--config',
+                                            b'--credential', b'--bootstrap-credential'):
                     if b'=' not in arg:
                         next(args, None)
                 else:
@@ -247,7 +284,7 @@ def duration(delta):
 def expires_at(path):
     """Return the session expiry recorded in a credential file."""
     value = json.loads(Path(path).read_text())['credential']['Session']['ExpiresAt']
-    # Go writes RFC 3339 with up to nanoseconds; fromisoformat takes microseconds.
+    # RFC 3339 timestamps may have up to nine fractional digits.
     value = re.sub(r'(\.\d{6})\d+', r'\1', value).replace('Z', '+00:00')
     return datetime.datetime.fromisoformat(value)
 
@@ -268,13 +305,7 @@ def validate_credential(run, path, context_id=None):
         if Path(path).stem != 'owner' and grants:
             for grant in grants:
                 permissions = ','.join(p for i, p in enumerate(PERMISSIONS) if grant['Permissions'] & (1 << i))
-                try:
-                    run('credential-check', '--context-id', grant['ContextID'], '--permissions', permissions, token=token(path))
-                except RuntimeError as error:
-                    # Binaries installed before credential-check: check the session and context access they can.
-                    if 'unknown command' not in str(error) or 'credential-check' not in str(error):
-                        raise
-                    run('participants', '--context-id', grant['ContextID'], token=token(path))
+                run('credential-check', '--context-id', grant['ContextID'], '--permissions', permissions, token=token(path))
         elif context_id and Path(path).stem == 'owner':
             run('participants', '--context-id', context_id, token=token(path))
         else:
@@ -291,9 +322,11 @@ def validate_install(run, root, context_id):
 def mint_owner(server_url, document):
     """Use the existing admin-only REST mint; delegation cannot outlive its parent."""
     credential = document['credential']
+    if not re.fullmatch(r'http://(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/?', server_url):
+        raise RuntimeError('Owner rotation requires the installed loopback service')
     request = urllib.request.Request(server_url.rstrip('/')+'/v1/sessions/mint',
         data=json.dumps({'principal_id': credential['Session']['PrincipalID'],
-                         'ttl': int((ONE_YEAR+MARGIN).total_seconds())*10**9}).encode(),
+                         'ttl_seconds': int(ONE_YEAR.total_seconds())}).encode(),
         headers={'Authorization': 'Bearer '+credential['Token'], 'Content-Type': 'application/json'})
     # Local administration must not send credentials to a proxy or a redirected host.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -356,7 +389,7 @@ def rotate_credentials(root, run, owner_credential=None, revoke_old=False):
             private_json(staged_owner, replacement)
             # Confirm the daemon minted into this installation's database before granting access.
             validate_credential(run, staged_owner)
-            # Root grants outlive full-year harness grants, while ending before the owner.
+            # Root grants outlive harness grants, while ending before the owner.
             ttl = duration(expires_at(staged_owner)-datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=1))
             for context_id in sorted(contexts):
                 try:
@@ -423,7 +456,7 @@ def bootstrap(run, root, database):
         if not owner.exists():
             for suffix in sidecars:
                 Path(f'{staged}{suffix}').unlink(missing_ok=True)
-            document = run('bootstrap', '--name', 'Local owner', '--ttl', duration(ONE_YEAR+MARGIN),
+            document = run('bootstrap', '--name', 'Local owner', '--ttl-seconds', str(int(ONE_YEAR.total_seconds())),
                            bootstrap=secrets.token_urlsafe(32), database=staged)
             private_json(owner, document)
         if not staged.exists():

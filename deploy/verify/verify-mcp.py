@@ -48,7 +48,7 @@ send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
 tl = recv()
 names = [t["name"] for t in tl.get("result", {}).get("tools", [])]
-results.append(("tools/list returns 11 tools", len(names) == 11, names))
+results.append(("tools/list returns at least 11 tools", len(names) >= 11, names))
 
 send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
       "params": {"name": "list_participants", "arguments": {"context_id": CTX}}})

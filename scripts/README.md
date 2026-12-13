@@ -1,6 +1,6 @@
 # scripts
 
-Scripts users run, the tools CI runs, and their tests. Users, the
+Operator tools, automation and their tests. Users, the
 [agent skill](../skills/comitia/SKILL.md), the docs, CI and the installers call
 these by path, so they stay where they are.
 
@@ -21,7 +21,7 @@ these by path, so they stay where they are.
 
 | Path | Purpose |
 | --- | --- |
-| `stress_agents.py` | Bounded multi-process CLI stress test; CI runs it three times against the release binary. |
+| `stress_agents.py` | Bounded multi-process CLI stress test. |
 | `evaluate_agents.py` | Run and summarize single-agent, multi-agent and Comitia trials ([evaluation](../docs/evaluation.md)). |
 | `evaluation_fixture_runner.py` | Credential-free runner adapter for the fixtures in `examples/evaluation/`. |
 | `evaluation_jev_runner.py` | Runner adapter that grades trial artifacts with the Jev System One API. |
@@ -38,10 +38,10 @@ CI runs every `test_*.py` here with `python3 -m unittest scripts/test_*.py`.
 | `test_docs_structure.py`, `test_docs_onboarding.py` | Documentation contracts and the recipes in the docs. |
 | `test_deploy_scripts.py`, `test_nginx_edge.py` | The scripts and nginx configs in [`deploy/`](../deploy). |
 
-## Elsewhere
+## Rust service and deployment
 
-- Deployment scripts from the 2026-09 single-host deployment are in
-  [`deploy/`](../deploy), beside the nginx configs they install.
-- The live-deployment verification and reproduction scripts are in
-  [`deploy/verify/`](../deploy/verify); [the deployment record](../docs/history/RUNBOOK.md)
-  describes how they were used.
+Source installers build `cargo build --locked --release --bin comitia`.
+Use `comitia` for managed credentials and v1 record names. See
+[deployment checks](../deploy/rust/README.md) for staging and recovery,
+[conformance](../tests/conformance/) for live service contracts and
+[migration checks](../tests/migration/) for legacy SQLite import.

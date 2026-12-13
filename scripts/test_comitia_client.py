@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import shutil
 import tempfile
 import threading
 import unittest
@@ -15,6 +16,8 @@ import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import comitia_client as client
+import comitia_install as local
+import comitia_local as mac
 
 
 class SessionsTest(unittest.TestCase):
@@ -24,7 +27,7 @@ class SessionsTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.directory = self.root/'sessions'
         self.directory.mkdir(mode=0o700)
-        (self.root/'local-context.json').write_text(json.dumps({'server_url': 'http://localhost:8390'}))
+        (self.root/'local-context.json').write_text(json.dumps({'server_url': 'http://127.0.0.1:8390'}))
 
     def credential(self, name, delta=3600):
         expiry = datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=delta)
@@ -56,13 +59,20 @@ class SessionsTest(unittest.TestCase):
         path, document = self.credential('session')
         with mock.patch.object(client.urllib.request, 'build_opener') as opener:
             for code, status in ((401, 'revoked'), (403, 'unknown'), (500, 'unknown')):
-                opener.return_value.open.side_effect = urllib.error.HTTPError('http://localhost', code, '', {}, None)
-                self.assertEqual(client.session_status(document, 'http://localhost'), status)
+                opener.return_value.open.side_effect = urllib.error.HTTPError('http://127.0.0.1', code, '', {}, None)
+                self.assertEqual(client.session_status(document, 'http://127.0.0.1'), status)
             opener.return_value.open.side_effect = None
-            self.assertEqual(client.session_status(document, 'http://localhost'), 'active')
+            self.assertEqual(client.session_status(document, 'http://127.0.0.1'), 'active')
             request = opener.return_value.open.call_args.args[0]
             self.assertEqual(json.loads(request.data), {'limit': 1})
             self.assertEqual(request.get_header('Authorization'), 'Bearer private-token')
+
+    def test_session_probe_never_sends_plaintext_credentials_off_loopback(self):
+        _, document = self.credential('session')
+        with mock.patch.object(client.urllib.request, 'build_opener') as opener:
+            for server in ('http://example.org', 'http://user@127.0.0.1', 'https://example.org/other'):
+                self.assertEqual(client.session_status(document, server), 'unknown')
+            opener.assert_not_called()
 
     def test_refuses_symlink_file_and_directory(self):
         path, _ = self.credential('expired', -60)
@@ -142,7 +152,8 @@ class SelectedCredentialTest(unittest.TestCase):
     def test_rejects_overrides_before_exec(self):
         selectors = [['worker'], ['--identity=worker'], ['--credential-file', str(self.path)]]
         for selector in selectors:
-            for name in ('server-url', 'db', 'credential', 'bootstrap-credential'):
+            for name in ('server-url', 'db', 'credential', 'bootstrap-credential', 'credential-file',
+                         'identity-policy', 'sqlite-path', 'postgres-url-file', 'config', 'production'):
                 for dash in ('-', '--'):
                     for override in ([dash+name, 'override-secret'], [dash+name+'=override-secret']):
                         with self.subTest(selector=selector, override=override), mock.patch.object(client.os, 'execve') as execute:
@@ -151,6 +162,27 @@ class SelectedCredentialTest(unittest.TestCase):
                             execute.assert_not_called()
                             self.assertNotIn('override-secret', str(error.exception))
                             self.assertNotIn('selected-secret', str(error.exception))
+
+    def test_trailing_global_flags_cannot_override_a_pinned_session(self):
+        config = self.root/'service.json'
+        config.write_text(json.dumps({'server_url':'http://selected-server'}))
+        for flag in ('server-url', 'credential-file', 'config', 'db', 'sqlite-path', 'postgres-url-file'):
+            args = ['context-list', '--limit', '1', '--'+flag+'=override']
+            with self.subTest(flag=flag), mock.patch.object(client.os, 'execve') as execute:
+                with self.assertRaises(SystemExit):
+                    client.main(['worker', *args], self.root)
+                with mock.patch.object(mac, 'CONFIG', config), mock.patch.object(sys, 'argv', [
+                        'comitia', '--session-file', str(self.path), *args]), mock.patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, 'pinned'):
+                        mac.main()
+                execute.assert_not_called()
+
+    def test_rejects_symlinked_credential(self):
+        alias = self.root/'symlink'
+        alias.symlink_to(self.path)
+        with mock.patch.object(client.os, 'execve') as execute, self.assertRaises(SystemExit):
+            client.main(['--credential-file', str(alias), 'context-list'], self.root)
+        execute.assert_not_called()
 
     def test_selected_destination_and_credential_override_environment(self):
         with mock.patch.dict(os.environ, {'COMITIA_SERVER_URL': 'http://hostile-server',
@@ -170,13 +202,9 @@ class SelectedCredentialTest(unittest.TestCase):
     def test_real_binary_sends_only_to_selected_server(self):
         (self.root/'bin').mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith('COMITIA_')}
-        env.update(GOTOOLCHAIN='go1.24.13', GOFLAGS='-buildvcs=false')
-        cache, gopath = subprocess.check_output(['go', 'env', 'GOCACHE', 'GOPATH'], env=env, text=True).splitlines()
-        env.update(HOME=str(self.root), GOPATH=gopath, GOCACHE=cache,
-                   HTTP_PROXY='', HTTPS_PROXY='', ALL_PROXY='', NO_PROXY='127.0.0.1')
-        subprocess.run(['go', 'build', '-o', str(self.root/'bin/comitia'), './cmd/comitia'],
-                       cwd=Path(__file__).resolve().parent.parent, env=env,
-                       check=True, capture_output=True, timeout=120)
+        shutil.copyfile(local.build_binary(release=False), self.root/'bin/comitia')
+        (self.root/'bin/comitia').chmod(0o700)
+        env.update(HOME=str(self.root), HTTP_PROXY='', HTTPS_PROXY='', ALL_PROXY='', NO_PROXY='127.0.0.1')
 
         def capture_server():
             requests = []

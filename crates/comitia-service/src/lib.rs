@@ -4,6 +4,8 @@ mod auth;
 mod ops;
 mod presence;
 mod records;
+pub mod review;
+mod status;
 pub use comitia_storage::{Db, Error, Result, Row, Store, now, parse_time, timestamp};
 use rand::{RngCore, rngs::OsRng};
 use serde::de::DeserializeOwned;
@@ -25,10 +27,14 @@ fn hash(raw: &str) -> String {
 }
 
 #[derive(Clone)]
-pub struct Service(Store, Option<std::sync::Arc<comitia_identity::Verifier>>);
+pub struct Service(
+    Store,
+    Option<std::sync::Arc<comitia_identity::Verifier>>,
+    std::sync::Arc<std::sync::Mutex<status::Writes>>,
+);
 impl Service {
     pub fn new(store: Store) -> Self {
-        Self(store, None)
+        Self(store, None, Default::default())
     }
 
     pub fn with_identity(mut self, verifier: comitia_identity::Verifier) -> Self {
@@ -112,6 +118,29 @@ impl Service {
         Ok(result)
     }
 
+    async fn native_actor(&self, db: &mut Db, raw: &str) -> Result<auth::Actor> {
+        let actor = auth::authenticate(db, raw).await?;
+        if self
+            .1
+            .as_ref()
+            .is_some_and(|policy| policy.is_bound(&actor.sid))
+        {
+            return Err(Error::Unauthenticated);
+        }
+        Ok(actor)
+    }
+
+    /// Validate local installer credentials without exposing grant contents.
+    pub async fn check_permissions(&self, raw: &str, cid: &str, permission: i64) -> Result<()> {
+        if raw.is_empty() || raw.len() > 4096 || permission <= 0 || permission & !63 != 0 {
+            return Err(Error::Invalid);
+        }
+        let mut db = self.0.begin(false).await?;
+        let actor = self.native_actor(&mut db, raw).await?;
+        auth::require(&mut db, &actor, cid, permission).await?;
+        db.commit().await
+    }
+
     pub async fn call(&self, raw: &str, route: &str, mut body: Value) -> Result<Value> {
         if !body.is_object() {
             return Err(Error::Invalid);
@@ -163,7 +192,22 @@ impl Service {
                 | "audit/list"
                 | "references/list"
                 | "server_info"
+                | "storage_status"
         );
+        let started = std::time::Instant::now();
+        let result = self.transaction(raw, route, body, write).await;
+        if write && let Ok(mut stats) = self.2.lock() {
+            stats.record(
+                started.elapsed().as_millis() as u64,
+                result.as_ref().map(|_| ()).map_err(|e| *e),
+                false,
+                false,
+            );
+        }
+        result
+    }
+
+    async fn transaction(&self, raw: &str, route: &str, body: Value, write: bool) -> Result<Value> {
         let external = if raw.starts_with("ct_") {
             None
         } else {
@@ -185,13 +229,7 @@ impl Service {
                 }
                 actor
             }
-            None => {
-                let actor = auth::authenticate(&mut db, raw).await?;
-                if self.1.as_ref().is_some_and(|v| v.is_bound(&actor.sid)) {
-                    return Err(Error::Unauthenticated);
-                }
-                actor
-            }
+            None => self.native_actor(&mut db, raw).await?,
         };
         let cid = body["context_id"]
             .as_str()
@@ -204,15 +242,28 @@ impl Service {
             .unwrap_or_default()
             .to_owned();
         let response = match route {
+            "storage_status" => {
+                if !a.admin {
+                    return Err(Error::Forbidden);
+                }
+                if body != json!({}) {
+                    return Err(Error::Invalid);
+                }
+                db.commit().await?;
+                return self.storage_status(raw).await;
+            }
             "server_info" => {
                 if body != json!({}) {
                     return Err(Error::Invalid);
                 }
-                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18","features":[
-                    "agent_instances","child_contexts","context_archive","task_status","approvals",
+                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18",
+                    "build":{"revision":option_env!("COMITIA_BUILD_REVISION").unwrap_or("unknown"),
+                            "dirty":option_env!("COMITIA_BUILD_DIRTY").unwrap_or("unknown")},"features":[
+                    "agent_instances","default_agent_instance","child_contexts","context_archive","task_status","approvals",
                     "instance_claims","task_mutation_receipts","task_claim_recovery","task_result_fencing",
                     "message_schema_discovery","durable_requests","merge_certificates","wait_messages",
-                    "delegated_sessions","presence","context_references","conversation_roles"
+                    "context_tools","grant_tools","build_provenance","replay_filters","strict_recipients",
+                    "storage_status","delegated_sessions","presence","context_references","conversation_roles"
                 ]}})
             }
             "instances/list" => presence::list(&mut db, &a, body).await?,

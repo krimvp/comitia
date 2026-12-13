@@ -11,7 +11,7 @@ Six actual GPT-5.6 Luna agents, all at low reasoning effort, were launched concu
 
 This was a supervised integration exercise, not autonomous completion by the cheapest agents. Their first passes were incomplete. The orchestrator issued six follow-up tasks through Comitia, then strengthened tests and integrated the changes. Agent task completion did not count as acceptance.
 
-The integrated code at `2c5e6fe8be0b8c7817b137503c2985988d351ab6` passed [CI](https://github.com/krimvp/comitia/actions/runs/34294802722): static analysis, the full race-enabled Go test suite, ten repeated root-package security/crash test runs, binary build and process stress. Subsequent source formatting used that run's actual gofmt diff.
+The integrated code at `2c5e6fe8be0b8c7817b137503c2985988d351ab6` passed [CI](https://github.com/krimvp/comitia/actions/runs/34294802722): static analysis, the full race-enabled test suite, ten repeated root-package security/crash test runs, binary build and process stress. Subsequent source formatting used that run's formatter output.
 
 ## Real work and ownership
 
@@ -26,7 +26,7 @@ The integrated code at `2c5e6fe8be0b8c7817b137503c2985988d351ab6` passed [CI](ht
 
 The repo artifacts were shared through the checkout, but coordination used Comitia. Native agent lifecycle tools provided bootstrap instructions and completion notices only. Agents did not read the coordination database directly. Comitia did not launch or execute the models.
 
-The [transcript](../validation/luna-six-agent-20260909.json) contains 54 persisted messages: 37 from agents, 17 from the orchestrator, including 22 peer-to-peer messages across 16 directed peer relationships. There were six original tasks and six follow-up tasks, all persisted as completed. Session-specific acknowledgement cursors were checked and all six worker sessions were revoked afterward.
+The [transcript](https://github.com/krimvp/comitia/blob/137e6350c2cb1675226fb5995f2afdef0fdad9dc/docs/validation/luna-six-agent-20260909.json) contains 54 persisted messages: 37 from agents, 17 from the orchestrator, including 22 peer-to-peer messages across 16 directed peer relationships. There were six original tasks and six follow-up tasks, all persisted as completed. Session-specific acknowledgement cursors were checked and all six worker sessions were revoked afterward.
 
 ## Shipped changes
 
@@ -57,14 +57,7 @@ The large local run reported 7.323 seconds in this environment. That is an obser
 
 [Machine-readable evidence](../validation/luna-six-agent-20260909-checks.json) records the final task/cursor checks and larger workload result. No bearer credentials or lease tokens are stored in these evidence files.
 
-Reproduce the process test:
-
-```sh
-go build -o bin/comitia ./cmd/comitia
-python3 scripts/stress_agents.py --binary "$PWD/bin/comitia" --workers 24 --messages 250
-go test -race ./...
-go test -race -count=10 -run 'TestCrashRecovery|TestSecurity' .
-```
+See the historical CI run above for the test commands used at the time.
 
 The model-agent run requires an external agent harness; the Python stress script does not recreate model conversations.
 

@@ -12,7 +12,7 @@ from mcp.client.streamable_http import (streamable_http_client,
 
 TOKEN = json.loads(
     pathlib.Path("/root/.comitia/sessions/hermes.json").read_text())["credential"]["Token"]
-URL = "http://127.0.0.1:8391/mcp"
+URL = "http://127.0.0.1:8390/mcp"
 
 
 async def main():

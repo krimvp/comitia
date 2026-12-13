@@ -18,6 +18,7 @@ import stat
 import sys
 import urllib.error
 import urllib.request
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
@@ -33,6 +34,11 @@ def session_status(document, server_url):
         return 'expired'
     if session.get('RevokedAt'):
         return 'revoked'
+    url = urllib.parse.urlsplit(server_url)
+    if (url.username is not None or not url.hostname or url.path not in ('', '/') or url.query or url.fragment
+            or any(ch.isspace() for ch in server_url)
+            or not (url.scheme == 'https' or (url.scheme == 'http' and url.hostname in ('127.0.0.1', '::1')))):
+        return 'unknown'
     request = urllib.request.Request(server_url.rstrip('/')+'/v1/contexts/list', data=b'{"limit":1}',
                                      headers={'Authorization': 'Bearer '+credential['Token'],
                                               'Content-Type': 'application/json'})
@@ -131,18 +137,24 @@ def select(args, root=ROOT):
     return path, rest
 
 def load(path):
-    info = path.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise SystemExit(f'Credential file must be owned by you with mode 0600: {path}')
-    return json.loads(path.read_text())
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise SystemExit(f'Credential file must be owned by you with mode 0600: {path}')
+            return json.load(stream)
+    except (OSError, ValueError):
+        raise SystemExit(f'Cannot read private credential file: {path}') from None
 
 def guard_overrides(args):
-    """Selected credentials stay pinned; Go accepts one or two leading dashes."""
+    """Clap accepts global flags before or after a command. Pin the entire invocation."""
     for arg in args:
-        if not arg.startswith('-') or arg == '--':
-            break
+        if not arg.startswith('-'):
+            continue
         name = arg.split('=', 1)[0].lstrip('-')
-        if name in ('server-url', 'db', 'credential', 'bootstrap-credential'):
+        if name in ('server-url', 'db', 'sqlite-path', 'credential', 'credential-file', 'bootstrap-credential',
+                    'config', 'identity-policy', 'postgres-url-file', 'production'):
             raise SystemExit('Selected credentials are pinned to their server; global overrides are not allowed')
 
 def main(argv, root=ROOT):

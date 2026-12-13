@@ -2,8 +2,8 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md) first.
 
-- Never add exported methods or fields to types in `internal/model`: `pkg/comitia` aliases them, so they become public API.
-- Never build the binary into the repository root: use `go build -o <path outside the repository> ./cmd/comitia`.
-- Keep the SQLite driver out of `pkg/comitia`, `pkg/httpapi` and `pkg/mcp`; only `pkg/sqlite` links it.
-- Do not edit the frozen fixtures: `pkg/httpapi/internal/legacy/` and `internal/service/testdata/legacy_sqlite_messages.go`.
-- Change the public API only on purpose, with `pkg/comitia/testdata/api_surface.golden` updated in the same commit.
+- Build with `cargo build --locked -p comitia-cli`. Keep binaries under Cargo's target directory.
+- Keep authorization and the corresponding read or mutation in one service transaction.
+- Preserve the v1 wire contract. Change public interfaces deliberately and update conformance tests.
+- Never edit released migrations or frozen import fixtures. Test storage changes against both engines.
+- Use isolated temporary state for tests. Keep credentials, claim tokens and message bodies out of logs.

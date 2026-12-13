@@ -13,6 +13,23 @@ pub fn expected_history() -> impl Iterator<Item = (i64, &'static [u8])> {
     MIGRATIONS.iter().map(|m| (m.version, m.checksum.as_ref()))
 }
 
+// Alpha.5 retired an obsolete name in the first SQL comment. The statements
+// are byte-identical. Accept only the two pinned digests for this transition,
+// without rewriting an installed ledger or masking future drift.
+pub fn matches_checksum(version: i64, actual: &[u8], expected: &[u8]) -> bool {
+    const PREVIOUS: &[u8] = &[
+        148, 157, 157, 31, 47, 142, 114, 176, 244, 39, 100, 224, 65, 215, 15, 103, 233, 127, 5,
+        146, 204, 183, 107, 66, 17, 5, 96, 31, 208, 104, 108, 104, 176, 201, 213, 160, 144, 143,
+        43, 56, 123, 47, 18, 10, 99, 30, 227, 178,
+    ];
+    const CURRENT: &[u8] = &[
+        170, 34, 186, 134, 41, 238, 225, 151, 164, 107, 11, 15, 208, 135, 64, 95, 16, 210, 1, 232,
+        65, 183, 52, 226, 89, 11, 241, 29, 19, 136, 42, 20, 74, 37, 241, 182, 254, 3, 156, 181,
+        228, 178, 15, 90, 142, 110, 91, 143,
+    ];
+    actual == expected || (version == 1 && actual == PREVIOUS && expected == CURRENT)
+}
+
 const BAD_FILE: &str = "PostgreSQL URL file must be a readable, private regular file";
 const BAD_URL: &str = "invalid PostgreSQL URL or unsupported connection option";
 const HISTORY: &str = "cannot read PostgreSQL migration history";
@@ -233,7 +250,9 @@ async fn check_history(conn: &mut PgConnection) -> Result<usize, &'static str> {
     let mut expected = MIGRATIONS.iter();
     for row in &history {
         let migration = expected.next().ok_or(DRIFT)?;
-        if row.version != migration.version || row.checksum != migration.checksum {
+        if row.version != migration.version
+            || !matches_checksum(row.version, &row.checksum, &migration.checksum)
+        {
             return Err(DRIFT);
         }
     }

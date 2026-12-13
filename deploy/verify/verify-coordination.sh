@@ -30,7 +30,7 @@ import json,sys
 json.dump({'schema':'comitia.review-request.v1',
  'recipient_session_ids':['$CODEX_SID'],
  'task_id':'$TASK_ID',
- 'payload':{'artifact_refs':['git:deadbeef:internal/parser.go'],
+ 'payload':{'artifact_refs':['git:deadbeef:internal/parser.rs'],
             'checks':['stale-lease rejection']}}, open('$ENV_FILE','w'))
 "
 COMITIA_CREDENTIAL="$CLAUDE" "$BIN" send --context-id "$CTX_ID" \

@@ -116,7 +116,7 @@ impl Note {
                 std::mem::take(&mut self.recipient_instances),
                 true,
             )?;
-            // Go measures the normalized envelope with JSON HTML escaping.
+            // The v1 format measures the normalized envelope with JSON HTML escaping.
             let encoded = encode(env)?;
             let extra = encoded
                 .chars()
@@ -621,7 +621,7 @@ pub(super) async fn replay(db: &mut Db, a: &Actor, q: Replay) -> Result<Value> {
     }
 }
 
-// The conformance corpus checks these descriptors against the supported Go
+// The conformance corpus checks these descriptors against the supported legacy
 // server. They describe the built-ins without accepting client registrations.
 static BUILTINS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../../builtins.json")).expect("checked message descriptors")
@@ -646,4 +646,12 @@ pub(super) fn discover(route: &str, body: Value) -> Result<Value> {
         .find(|m| m["id"] == schema)
         .ok_or(Error::NotFound)?;
     Ok(json!({"message_schema": descriptor}))
+}
+
+pub(crate) fn validate_record(message: &Value) -> Result<()> {
+    let envelope: Envelope = decode(message["envelope"].clone())?;
+    if !envelope.extensions.is_empty() {
+        return Err(Error::Invalid);
+    }
+    protocol::validate(&envelope, message["body"].as_str().unwrap_or_default())
 }

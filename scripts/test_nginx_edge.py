@@ -50,15 +50,19 @@ class NginxEdgeTest(unittest.TestCase):
                     self.assertTrue(target == 'off' or fmt in names, f'{path.name}: {target} {fmt}')
 
     def test_path_credential_locations_discard_error_log(self):
-        locations = [loc for server in servers(MAIN) for loc in blocks(server, r'location ~ \^/mcp/\S+')]
+        locations = [loc for server in servers(MAIN) for loc in blocks(server, r'location \^~ /mcp/')]
         self.assertEqual(len(locations), 2)
         for location in locations:
             self.assertRegex(location, r'(?m)^\s*error_log /dev/null;')
-            self.assertIn('proxy_pass http://127.0.0.1:8391;', location)
+            self.assertNotIn('proxy_pass', location)
+            self.assertIn('return 404;', location)
         # Only the path form loses its error log; the header route keeps it.
         for server in servers(MAIN):
             for location in blocks(server, r'location = /mcp'):
+                self.assertIn('proxy_pass http://127.0.0.1:8390/mcp;', location)
+                self.assertIn('if ($request_uri != "/mcp") { return 404; }', location)
                 self.assertNotIn('error_log', location)
+        self.assertEqual(config(MAIN).count('proxy_pass '), 2)
 
     def test_every_server_refuses_unknown_host_before_routing(self):
         for path in (MAIN, ACME):

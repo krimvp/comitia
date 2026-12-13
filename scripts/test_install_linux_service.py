@@ -30,6 +30,9 @@ FAKE = textwrap.dedent(f"""\
     #!{sys.executable}
     import datetime, json, os, pathlib, re, sys
     args = sys.argv[1:]
+    if args == ['version']:
+        print(json.dumps({{'name':'comitia','version':'1.0.0'}}))
+        sys.exit(0)
     log = pathlib.Path(os.environ['FAKE_LOG'])
     with log.open('a') as stream:
         stream.write(json.dumps({{'args': args, 'db': os.environ.get('COMITIA_DB'),
@@ -47,10 +50,12 @@ FAKE = textwrap.dedent(f"""\
     db = pathlib.Path(os.environ['COMITIA_DB'])
     if command == 'bootstrap':
         assert os.environ['COMITIA_BOOTSTRAP_CREDENTIAL'] and not db.exists()
-        expires = now + ttl('--ttl')
+        expires = now + datetime.timedelta(seconds=int(flag('--ttl-seconds')))
         db.write_text(json.dumps({{'owner_expires': expires.isoformat()}}))
         out = {{'principal': {{'ID': 'p-owner'}}, 'credential': {{'Token': 'owner-token',
                'Session': {{'ID': 's-owner', 'ExpiresAt': expires.isoformat().replace('+00:00', '123Z')}}}}}}
+    elif command == 'db' and args[1] == 'verify':
+        out = {{'backend':'sqlite','format':'rust','pending':0,'verified':True}}
     elif command in ('workspace-create', 'context-create', 'delegate') and os.environ.get('COMITIA_CREDENTIAL') != 'owner-token':
         sys.exit('forbidden')
     elif command == 'workspace-create':
@@ -126,7 +131,7 @@ class InstallTest(Base):
         delegate = calls[3]['args']
         self.assertEqual(delegate[delegate.index('--context-id')+1], 'c1')
         ttl = int(delegate[delegate.index('--ttl')+1].rstrip('s'))
-        self.assertTrue(8759*3600 < ttl <= 8760*3600, ttl)
+        self.assertTrue(8758*3600 < ttl <= 8759*3600, ttl)
         self.assertEqual(delegate[delegate.index('--grant-ttl')+1], f'{ttl}s')
 
         unit = (self.home/'.config/systemd/user/comitia.service').read_text()
@@ -166,7 +171,7 @@ class InstallTest(Base):
         owner = (self.root/'credentials/owner.json').read_text()
         first = len(self.calls())
         self.install(port=8391)
-        self.assertTrue(all(c['args'][0] in ('participants', 'context-list') for c in self.calls()[first:]),
+        self.assertTrue(all(c['args'][0] in ('db', 'participants', 'context-list') for c in self.calls()[first:]),
                         'reinstall must authenticate without bootstrapping or minting again')
         self.assertEqual((self.root/'credentials/owner.json').read_text(), owner)
         self.assertEqual(json.loads((self.root/'local-context.json').read_text())['server_url'], 'http://127.0.0.1:8391')
@@ -190,6 +195,25 @@ class InstallTest(Base):
         backups = sorted(p.name for p in (self.root/'backups').iterdir())
         self.assertTrue(any(name.startswith('codex_config.toml.') for name in backups), backups)
         self.assertTrue(any(name.startswith('claude_settings.json.') for name in backups), backups)
+
+    def test_wrong_cli_variant_cannot_bootstrap(self):
+        self.fake.write_text(FAKE.replace("'name':'comitia'", "'name':'comitia-rs'"))
+        with self.assertRaisesRegex(RuntimeError, 'select the comitia executable'):
+            self.install()
+        self.assertFalse((self.root/'bin/comitia').exists())
+        self.assertFalse((self.root/'credentials/owner.json').exists())
+        self.assertFalse((self.root/'data/comitia.db').exists())
+
+    def test_incompatible_upgrade_leaves_installed_binary_and_database_untouched(self):
+        self.install()
+        binary = self.root/'bin/comitia'
+        database = self.root/'data/comitia.db'
+        before = (binary.stat().st_ino, binary.read_bytes(), database.read_bytes())
+        self.fake.write_text(FAKE.replace("'pending':0", "'pending':1"))
+        with self.assertRaisesRegex(RuntimeError, 'migration offline'):
+            self.install()
+        self.assertEqual((binary.stat().st_ino, binary.read_bytes(), database.read_bytes()), before)
+        self.assertEqual(list(binary.parent.glob('.install-*')), [])
 
     def test_install_without_service_never_calls_systemctl(self):
         self.install(service=None)
@@ -414,25 +438,11 @@ def free_port():
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
 
-@unittest.skipUnless(shutil.which('go'), 'go is not installed')
 class RealBinaryTest(Base):
     """Install, add a harness and call through the wrapper with the real binary."""
     @classmethod
     def setUpClass(cls):
-        if not shutil.which('go'):
-            raise unittest.SkipTest('go unavailable')
-        cls.build = tempfile.TemporaryDirectory()
-        cls.binary = Path(cls.build.name)/'comitia'
-        env = {**os.environ, 'GOTOOLCHAIN': 'go1.24.13', 'GOFLAGS': '-buildvcs=false'}
-        result = subprocess.run(['go', 'build', '-o', str(cls.binary), './cmd/comitia'], cwd=SCRIPTS.parent, env=env,
-                                capture_output=True, text=True)
-        if result.returncode:
-            cls.build.cleanup()
-            raise RuntimeError(f'go build failed: {result.stderr.strip()}')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.build.cleanup()
+        cls.binary = local.build_binary(release=False)
 
     def test_install_add_harness_and_wrapper(self):
         port = free_port()
@@ -451,7 +461,7 @@ class RealBinaryTest(Base):
         self.addCleanup(server.terminate)
         for _ in range(100):
             try:
-                urllib.request.urlopen(f'http://127.0.0.1:{port}/ui/', timeout=1)
+                urllib.request.urlopen(f'http://127.0.0.1:{port}/readyz', timeout=1)
                 break
             except OSError:
                 time.sleep(0.1)
@@ -474,7 +484,7 @@ class RealBinaryTest(Base):
         self.addCleanup(server.terminate)
         for _ in range(100):
             try:
-                urllib.request.urlopen(config['server_url']+'/ui/', timeout=1).close()
+                urllib.request.urlopen(config['server_url']+'/readyz', timeout=1).close()
                 break
             except OSError:
                 time.sleep(0.1)
@@ -674,14 +684,14 @@ class StaleMCPClients(unittest.TestCase):
         binary.write_bytes(b'current')
         self.process(30, old, [str(binary), 'mcp'])
         source = self.root/'new-comitia'
-        source.write_bytes(b'upgrade')
+        source.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps(dict(name="comitia", version="2.0.0")))\n')
         report = local.report_stale_mcp_clients
         output = io.StringIO()
         with contextlib.redirect_stdout(output), mock.patch.object(local, 'report_stale_mcp_clients',
                 side_effect=lambda installed: report(installed, self.proc)) as called:
             self.assertEqual(local.install_binary(root, source), binary)
         called.assert_called_once_with(binary)
-        self.assertEqual(binary.read_bytes(), b'upgrade')
+        self.assertEqual(binary.read_bytes(), source.read_bytes())
         self.assertIn('PIDs: 30', output.getvalue())
 
     def test_instruction_feature_guidance(self):

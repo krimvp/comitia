@@ -106,7 +106,7 @@ test("hero has one short practical sentence", () => {
   assert.match(lede, /agents you already run/i);
   assert.ok(lede.split(/\s+/).length <= 15);
   assert.equal((hero.match(/<p\b/g) ?? []).length, 2, "one sentence plus navigation");
-  assert.doesNotMatch(hero, /SQLite|Go service|application API/);
+  assert.doesNotMatch(hero, /SQLite|PostgreSQL|Rust service|application API/);
 });
 
 test("capabilities and limits stay short", () => {

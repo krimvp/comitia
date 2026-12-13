@@ -23,7 +23,7 @@ fn file(contents: &str) -> NamedTempFile {
 }
 
 #[test]
-fn local_default_ignores_go_and_database_environment() {
+fn local_default_honors_legacy_path_as_last_resort() {
     let config = load(
         None,
         &[],
@@ -31,9 +31,7 @@ fn local_default_ignores_go_and_database_environment() {
     )
     .unwrap();
     assert!(!config.production);
-    assert!(
-        matches!(config.database, Database::Sqlite { path } if path == Path::new("comitia.db"))
-    );
+    assert!(matches!(config.database, Database::Sqlite { path } if path == Path::new("other.db")));
 }
 
 #[test]

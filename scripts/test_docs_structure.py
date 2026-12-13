@@ -33,7 +33,7 @@ WORD_BASELINE = {
     'docs/chatgpt-integration.md': 17,
     'docs/child-contexts.md': 596,
     'docs/evaluation.md': 1496,
-    # The compiled examples/embedded program, shown whole (was 323).
+    # The compiled embedded Rust example is reproduced verbatim.
     'docs/examples.md': 534,
     'docs/execution-telemetry.md': 445,
     'docs/inspector.md': 1505,
@@ -297,17 +297,32 @@ class DocsStructure(unittest.TestCase):
         self.assertLessEqual(sum(counts.values()), sum(WORD_BASELINE.values()) * 1.10)
 
     def test_skill_names_exist_in_code(self):
-        go = '\n'.join(p.read_text() for p in ROOT.rglob('*.go') if not p.name.endswith('_test.go'))
-        cli = '\n'.join(p.read_text() for p in (ROOT/'cmd/comitia').glob('*.go') if not p.name.endswith('_test.go'))
-        usage = re.search(r'const commandUsage = `(.*?)`', cli, re.S)[1]
-        commands = {c for line in re.findall(r'^  ([a-z, -]+?)\s{2,}', usage, re.M) for c in line.split(', ')}
-        tools = set(re.findall(r'\btool\("([a-z_]+)"', go))
-        features = set(re.findall(r'^\t"([a-z_]+)",$', (ROOT/'internal/model/server_info.go').read_text(), re.M))
+        import json
+        import subprocess
+        service = ROOT / 'crates/comitia-service'
+        schemas = {row['id'] for row in json.loads((service / 'builtins.json').read_text())}
+        bridge = (ROOT / 'crates/comitia-http/src/mcp.rs').read_text()
+        tools = set(re.findall(r'\btool\(\s*"([a-z_]+)"', bridge))
+        self.assertIn('send_message', tools)
+        discovery = (service / 'src/lib.rs').read_text()
+        feature_list = re.search(r'"features"\s*:\s*\[([^]]+)\]', discovery)
+        self.assertIsNotNone(feature_list)
+        features = set(re.findall(r'"([a-z_]+)"', feature_list[1]))
+        build = subprocess.check_output(['cargo', 'build', '--locked', '--bin', 'comitia',
+                                         '--message-format=json'], cwd=ROOT, text=True)
+        binary = next(row['executable'] for row in map(json.loads, build.splitlines())
+                      if row.get('executable') and row['target']['name'] == 'comitia')
+
+        def help_text(*args):
+            return subprocess.check_output([binary, *args, '--help'], text=True)
+
+        commands = set(re.findall(r'^  ([a-z][a-z-]+)\s', help_text(), re.M))
+        flags = {}
         for path in sorted((ROOT/'skills/comitia').rglob('*.md')):
             text = re.sub(r'\\\n\s*', ' ', path.read_text())
             spans = re.findall(r'`([^`\n]+)`', text) + re.findall(r'^comitia[^\n]*$', text, re.M)
             for schema in set(re.findall(r'comitia\.[a-z-]+\.v\d+', text)):
-                self.assertTrue(f'"{schema}"' in go, f'{path.name}: unknown schema {schema}')
+                self.assertIn(schema, schemas, f'{path.name}: unknown schema {schema}')
             for span in spans:
                 words = span.split()
                 call = re.fullmatch(r'([a-z]+(?:_[a-z]+)+)(?:\(.*\))?', span)
@@ -322,12 +337,14 @@ class DocsStructure(unittest.TestCase):
                     continue
                 self.assertIn(rest[0], commands, f'{path.name}: unknown CLI command in {span}')
                 for flag in re.findall(r'(?<!\S)--([a-z-]+)', ' '.join(rest)):
-                    self.assertTrue(f'"{flag}"' in cli, f'{path.name}: unknown flag --{flag} in {span}')
+                    if rest[0] not in flags:
+                        flags[rest[0]] = set(re.findall(r'--([a-z-]+)', help_text(rest[0])))
+                    self.assertIn(flag, flags[rest[0]], f'{path.name}: unknown flag --{flag} in {span}')
 
     def test_library_example_matches_compiled_program(self):
         doc = (ROOT/'docs/examples.md').read_text()
-        program = (ROOT/'examples/embedded/main.go').read_text()
-        self.assertIn('```go\n' + program + '```', doc, 'docs/examples.md must show examples/embedded/main.go as it is')
+        program = (ROOT/'crates/comitia-service/examples/embedded.rs').read_text()
+        self.assertIn('```rust\n' + program + '```', doc, 'docs/examples.md must show crates/comitia-service/examples/embedded.rs as it is')
 
     def test_merged_workflows_are_linked(self):
         using = (ROOT/'docs/USING-COMITIA.md').read_text()

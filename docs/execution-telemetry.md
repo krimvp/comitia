@@ -66,8 +66,8 @@ comitia send --context-id CONTEXT_ID \
   --envelope-file execution-event.json
 ```
 
-The generic HTTP `messages/append`, MCP `send_message`, and Go
-`API.AppendMessage` interfaces accept the same envelope. The stock service
+The generic HTTP `messages/append`, MCP `send_message`, and CLI
+`call messages/append` interfaces accept the same envelope. The stock service
 registers both the execution-event and evaluation-result validators, so custom
 schema configuration is unnecessary.
 

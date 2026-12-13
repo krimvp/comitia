@@ -66,7 +66,7 @@ impl Config {
         flags: Overrides,
         vars: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, &'static str> {
-        let (config_file, env) = environment(vars)?;
+        let (config_file, env, fallback) = environment(vars)?;
         let path = path.or(config_file.as_deref());
         let file = path.map(read_settings).transpose()?.unwrap_or_default();
         let production = flags
@@ -85,12 +85,16 @@ impl Config {
             }
             Some(db) => database(db.path, db.url_file, file_base)?,
         };
-        let database = database(flags.sqlite_path, flags.postgres_url_file, None)?
+        let selected = database(flags.sqlite_path, flags.postgres_url_file, None)?
             .or(database(env.sqlite_path, env.postgres_url_file, None)?)
-            .or(file_database)
-            .unwrap_or_else(|| Database::Sqlite {
+            .or(file_database);
+        let database = if let Some(selected) = selected {
+            selected
+        } else {
+            database(fallback, None, None)?.unwrap_or_else(|| Database::Sqlite {
                 path: "comitia.db".into(),
-            });
+            })
+        };
         if production
             && !matches!(&database, Database::Postgres { url_file } if url_file.is_absolute())
         {
@@ -114,10 +118,15 @@ impl Config {
 
 fn environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
-) -> Result<(Option<PathBuf>, Overrides), &'static str> {
+) -> Result<(Option<PathBuf>, Overrides, Option<PathBuf>), &'static str> {
     let mut env = Overrides::default();
     let mut config_file = None;
+    let mut fallback = None;
     for (key, value) in vars {
+        if key == "COMITIA_DB" && !value.is_empty() {
+            fallback = Some(PathBuf::from(value));
+            continue;
+        }
         let Some(name) = key.as_encoded_bytes().strip_prefix(b"COMITIA_RS_") else {
             continue;
         };
@@ -136,7 +145,7 @@ fn environment(
         }
     }
 
-    Ok((config_file, env))
+    Ok((config_file, env, fallback))
 }
 
 fn database(

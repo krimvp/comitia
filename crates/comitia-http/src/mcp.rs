@@ -1,4 +1,4 @@
-//! One credential-bound JSON-RPC session over newline-delimited stdio.
+//! MCP over credential-bound stdio or stateless HTTP with per-request authentication.
 //! The tool registry is also the argument allowlist for outbound calls.
 use super::{Remote, server::classification, wire};
 use comitia_service::Error;
@@ -8,7 +8,9 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 
-const PROTOCOL: &str = "2025-06-18";
+mod sessions;
+
+pub(super) const PROTOCOL: &str = "2025-06-18";
 
 struct Tool {
     name: &'static str,
@@ -35,6 +37,41 @@ const fn tool(
 
 const READ_FIELDS: &str = "after max_bytes page agent_instance for_instance from_instance task_id schema schemas from_session reply_to thread_id from_cursor exclude_self strict_recipients";
 const TOOLS: &[Tool] = &[
+    tool(
+        "delegate_session",
+        "sessions/delegate",
+        "Issue a restricted session into a private file. Never read credentials into a prompt.",
+        "name ttl_seconds grants",
+        "",
+    ),
+    tool(
+        "revoke_session",
+        "sessions/revoke",
+        "Revoke a session and its descendants.",
+        "session_id",
+        "",
+    ),
+    tool(
+        "grant_context",
+        "grants/create",
+        "Grant permissions in a conversation within your own authority.",
+        "session_id context_id permissions ttl_seconds",
+        "",
+    ),
+    tool(
+        "revoke_grant",
+        "grants/revoke",
+        "Revoke a grant and its descendants.",
+        "grant_id",
+        "",
+    ),
+    tool(
+        "storage_status",
+        "storage_status",
+        "Administrator-only rolled-back write probe and process-local write counters.",
+        "",
+        "",
+    ),
     tool(
         "server_info",
         "server_info",
@@ -257,6 +294,13 @@ impl Tool {
         let mut properties = json!({});
         for key in self.fields() {
             properties[key] = match key {
+                "permissions" => sessions::permission_schema(),
+                "grants" => {
+                    json!({"type":"array","minItems":1,"items":{"type":"object","properties":{
+                    "context_id":{"type":"string"},"permissions":sessions::permission_schema(),"ttl_seconds":{"type":"integer","minimum":1}},
+                    "required":["context_id","permissions","ttl_seconds"],"additionalProperties":false}})
+                }
+                "ttl_seconds" => json!({"type":"integer","minimum":1}),
                 "limit" | "after" | "max_bytes" | "sequence" | "lease_version"
                 | "lease_seconds" => json!({"type":"integer"}),
                 "timeout_seconds" => json!({"type":"number"}),
@@ -335,20 +379,35 @@ impl Tool {
 
     async fn call(
         &self,
-        remote: &Remote<'_>,
+        endpoint: &Endpoint<'_>,
         args: Value,
         defaults: Option<&Value>,
     ) -> Result<Value, Error> {
-        let response = remote
-            .call(self.route, self.request(args, defaults)?)
-            .await?;
-        // CLI/MCP keep Go record names independently of negotiated REST spelling.
+        let request = self.request(args, defaults)?;
+        if self.name == "delegate_session" {
+            let Endpoint::Stdio(remote) = endpoint else {
+                return Err(Error::Forbidden);
+            };
+            return sessions::delegate(remote, request).await;
+        }
+        let request = if self.name == "grant_context" {
+            sessions::grant(request)?
+        } else {
+            request
+        };
+        let response = match endpoint {
+            Endpoint::Stdio(remote) => remote.call(self.route, request).await?,
+            Endpoint::Http(service, token) => service.call(token, self.route, request).await?,
+        };
+        // CLI/MCP keep v1 record names independently of negotiated REST spelling.
         let mut result = wire::translate(self.route, response, false)?;
         match self.name {
             "message_cursor" => {
                 Ok(json!({"sequence":result["cursor"].as_i64().ok_or(Error::Internal)?}))
             }
-            "ack_messages" | "set_instance_resume" => Ok(json!({"ok":true})),
+            "revoke_session" | "revoke_grant" | "ack_messages" | "set_instance_resume" => {
+                Ok(json!({"ok":true}))
+            }
             "archive_context" => Ok(json!({"archived":true})),
             _ => {
                 let object = result.as_object_mut().ok_or(Error::Internal)?;
@@ -365,7 +424,28 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-async fn frame(remote: &Remote<'_>, bytes: &[u8], defaults: Option<&Value>) -> Option<Value> {
+enum Endpoint<'a> {
+    Stdio(&'a Remote<'a>),
+    Http(&'a comitia_service::Service, &'a str),
+}
+
+pub(super) async fn http(
+    service: &comitia_service::Service,
+    token: &str,
+    bytes: &[u8],
+) -> Result<Option<Value>, Error> {
+    // Authenticate even discovery and notifications. Tool calls then check
+    // credentials again in the transaction that owns their data.
+    service.call(token, "server_info", json!({})).await?;
+    Ok(frame(Endpoint::Http(service, token), bytes, None).await)
+}
+
+async fn frame(endpoint: Endpoint<'_>, bytes: &[u8], defaults: Option<&Value>) -> Option<Value> {
+    let tools = || {
+        TOOLS.iter().filter(|tool| {
+            matches!(endpoint, Endpoint::Stdio(_)) || tool.name != "delegate_session"
+        })
+    };
     let Ok(input) = wire::decode(bytes) else {
         return Some(failure(&Value::Null, -32700, "parse error"));
     };
@@ -397,9 +477,9 @@ async fn frame(remote: &Remote<'_>, bytes: &[u8], defaults: Option<&Value>) -> O
             }
             capabilities
         }
-        "tools/list" => json!({"tools":TOOLS.iter().map(Tool::describe).collect::<Vec<_>>()}),
+        "tools/list" => json!({"tools":tools().map(Tool::describe).collect::<Vec<_>>()}),
         "tools/call" => {
-            let Some(tool) = TOOLS.iter().find(|t| t.name == params["name"]) else {
+            let Some(tool) = tools().find(|t| t.name == params["name"]) else {
                 return Some(failure(id, -32602, "unknown tool"));
             };
             let args = params
@@ -407,7 +487,7 @@ async fn frame(remote: &Remote<'_>, bytes: &[u8], defaults: Option<&Value>) -> O
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let compact = args["compact"] == true;
-            match tool.call(remote, args, defaults).await {
+            match tool.call(&endpoint, args, defaults).await {
                 Ok(value) => {
                     let wrapped = json!({"result":value});
                     let summary = if compact {
@@ -458,7 +538,7 @@ pub(super) async fn run(
             }
             Some(failure(&Value::Null, -32600, "frame too large"))
         } else {
-            frame(remote, &line, defaults.as_ref()).await
+            frame(Endpoint::Stdio(remote), &line, defaults.as_ref()).await
         };
         if let Some(response) = reply {
             let mut encoded = response.to_string();
@@ -470,7 +550,17 @@ pub(super) async fn run(
 }
 
 pub async fn mcp(server_url: &str, token: &str) -> Result<(), &'static str> {
-    let remote = Remote::new(server_url, token).map_err(|_| "invalid MCP server or credential")?;
+    mcp_with_sessions(server_url, token, None).await
+}
+
+pub async fn mcp_with_sessions(
+    server_url: &str,
+    token: &str,
+    sessions: Option<&std::path::Path>,
+) -> Result<(), &'static str> {
+    let mut remote =
+        Remote::new(server_url, token).map_err(|_| "invalid MCP server or credential")?;
+    remote.sessions = sessions;
     let defaults=std::env::var("COMITIA_AGENT_INSTANCE").ok().filter(|v|!v.is_empty()).map(|id|{
         json!({"id":id,"label":std::env::var("COMITIA_AGENT_INSTANCE_LABEL").unwrap_or_default()})
     });

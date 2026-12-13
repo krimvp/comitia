@@ -43,7 +43,8 @@ file_b=$(printf '%s' "$session_b" | jq -r '.session_file')
 "$local_wrapper" --session-file "$file_b" participants --context-id "$context_id"
 task_id=$("$local_wrapper" --session-file "$file_a" task-create \
   --context-id "$context_id" --title 'Shared first task' | jq -r '.ID')
-"$local_wrapper" --session-file "$file_b" task-claim --task-id "$task_id" --lease 5m
+claim_file=$(mktemp)
+"$local_wrapper" --session-file "$file_b" task-claim --task-id "$task_id" --lease 5m >"$claim_file"
 printf 'Context: %s\nCodex session file: %s\nClaude session file: %s\n' "$context_id" "$file_a" "$file_b"
 ```
 
@@ -100,7 +101,7 @@ the explicitly selected embedded database.
 The wrapper rejects the legacy board commands (`ws`, `join`, `post`, `view`,
 `decide`, `resolve`, `release`, and `wait`). Existing board runs must continue
 using the original binary and database. Use `new-session` and the HTTP API for
-new work. The Go daemon supports bounded long polling, but this macOS wrapper
+new work. The Rust daemon supports bounded long polling, but this macOS wrapper
 rejects the name `wait` as a legacy command. Use MCP `wait_messages`, wrapper
 `watch`, or `replay` instead; do not infer that the service lacks waits.
 

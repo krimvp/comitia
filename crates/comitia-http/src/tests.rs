@@ -245,3 +245,78 @@ async fn inspector_serves_only_static_assets_under_same_origin_policy() {
         assert!(!res.status().is_success());
     }
 }
+
+#[tokio::test]
+async fn http_mcp_verifies_every_frame_and_never_issues_files() {
+    let app = fixture().await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("{}/mcp", app.url);
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let request = || client.post(&url).bearer_auth(&app.token);
+    assert_eq!(
+        client.post(&url).json(&list).send().await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(format!("{url}/secret"))
+            .json(&list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        request()
+            .header("Origin", "https://example.invalid")
+            .json(&list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        request()
+            .header("mcp-protocol-version", "unknown")
+            .json(&list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let rpc = |id, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let post = |frame: Value| {
+        let req = request().json(&frame);
+        async move { req.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let tools = post(list.clone()).await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "list_contexts"));
+    assert!(!tools.iter().any(|t| t["name"] == "delegate_session"));
+    assert_eq!(
+        post(rpc(2, "delegate_session", json!({}))).await["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        post(rpc(3, "list_contexts", json!({}))).await["result"]["structuredContent"]["result"],
+        json!([])
+    );
+    let notice = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    assert_eq!(request().json(&notice).send().await.unwrap().status(), 202);
+    let logs = super::client(&app.url, &app.token, "audit/list", json!({}))
+        .await
+        .unwrap();
+    let sid = &logs["events"][0]["session_id"];
+    super::client(
+        &app.url,
+        &app.token,
+        "sessions/revoke",
+        json!({"session_id":sid}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(request().json(&list).send().await.unwrap().status(), 401);
+}

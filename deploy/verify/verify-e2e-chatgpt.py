@@ -85,7 +85,7 @@ def public_tool(name, args, rid=1):
 # ---- Codex side: same MCP server over loopback, as an SSH tunnel would give --
 def loop_rpc(method, params=None, token=CX_TOKEN, rid=1):
     import http.client
-    conn = http.client.HTTPConnection("127.0.0.1", 8391, timeout=30)
+    conn = http.client.HTTPConnection("127.0.0.1", 8390, timeout=30)
     body = json.dumps({"jsonrpc": "2.0", "id": rid, "method": method,
                        "params": params or {}})
     conn.request("POST", "/mcp", body=body, headers={
@@ -149,7 +149,7 @@ _, err = loop_tool("send_message", {
     "envelope": {"schema": "comitia.work-submitted.v1",
                  "recipient_session_ids": [CG_SID],
                  "task_id": TID,
-                 "payload": {"artifact_refs": ["git:head:internal/tokenizer.go#L118"],
+                 "payload": {"artifact_refs": ["git:head:internal/tokenizer.rs#L118"],
                              "summary": "off-by-one in the tokenizer index"}}})
 chk(not err, "codex reply addressed to chatgpt's session")
 

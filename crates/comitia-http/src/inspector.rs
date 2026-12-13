@@ -1,4 +1,4 @@
-//! Share the inspector and bundled, licensed fonts with the Go adapter.
+//! Share the inspector and bundled, licensed fonts with the browser test suite.
 //! Only known static assets enter the binary. No runtime file lookup.
 use axum::{
     http::{Method, StatusCode, header},

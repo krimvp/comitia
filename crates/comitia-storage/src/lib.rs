@@ -62,10 +62,12 @@ const LEDGER: &str = "SELECT version, checksum, success FROM _sqlx_migrations
     ORDER BY version LIMIT $1";
 fn check_history(
     rows: Vec<(i64, Vec<u8>, bool)>,
+    matches_checksum: fn(i64, &[u8], &[u8]) -> bool,
     mut expected: impl Iterator<Item = (i64, &'static [u8])>,
 ) -> Result<()> {
     for (version, checksum, success) in rows {
-        if !success || expected.next() != Some((version, checksum.as_slice())) {
+        let (wanted, digest) = expected.next().ok_or(Error::Internal)?;
+        if !success || version != wanted || !matches_checksum(version, &checksum, digest) {
             return Err(Error::Internal);
         }
     }
@@ -107,7 +109,11 @@ impl Store {
                     .bind(comitia_sqlite::expected_history().count() as i64 + 1)
                     .fetch_all(&mut *tx)
                     .await?;
-                check_history(ledger, comitia_sqlite::expected_history())?;
+                check_history(
+                    ledger,
+                    comitia_sqlite::matches_checksum,
+                    comitia_sqlite::expected_history(),
+                )?;
                 Tx::Local(tx)
             }
             Store::Remote(pool) => {
@@ -141,7 +147,11 @@ impl Store {
                     .bind(comitia_postgres::expected_history().count() as i64 + 1)
                     .fetch_all(&mut *tx)
                     .await?;
-                check_history(ledger, comitia_postgres::expected_history())?;
+                check_history(
+                    ledger,
+                    comitia_postgres::matches_checksum,
+                    comitia_postgres::expected_history(),
+                )?;
                 Tx::Remote(tx)
             }
         };

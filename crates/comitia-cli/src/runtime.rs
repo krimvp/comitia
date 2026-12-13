@@ -1,4 +1,7 @@
-use crate::{Cli, Command};
+use crate::{
+    Cli, Command,
+    client::{Client, Request},
+};
 use comitia_config::Config;
 use comitia_service::{Error, Service, Store};
 use serde_json::{Value, json};
@@ -26,30 +29,34 @@ impl From<Error> for Failure {
 
 fn credential(cli: &Cli) -> Result<String, Failure> {
     if let Some(path) = &cli.credential_file {
-        let error = "credential must be in a private regular file";
-        if path.is_symlink() || !path.is_file() {
-            return Err(error.into());
-        }
-        let f = std::fs::File::open(path).map_err(|_| error)?;
-        let meta = f.metadata().map_err(|_| error)?;
-        if !meta.is_file() {
-            return Err(error.into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o077 != 0 {
-                return Err(error.into());
-            }
-        }
-        let mut s = String::new();
-        f.take(4097).read_to_string(&mut s).map_err(|_| error)?;
-        if s.len() > 4096 {
-            return Err(error.into());
-        }
-        return Ok(s.trim_end().to_owned());
+        return read_secret(path);
     }
     std::env::var("COMITIA_CREDENTIAL").map_err(|_| Error::Unauthenticated.into())
+}
+
+pub fn read_secret(path: &std::path::Path) -> Result<String, Failure> {
+    let error = "credential must be in a private regular file";
+    if path.is_symlink() || !path.is_file() {
+        return Err(error.into());
+    }
+    let f = std::fs::File::open(path).map_err(|_| error)?;
+    let meta = f.metadata().map_err(|_| error)?;
+    if !meta.is_file() {
+        return Err(error.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(error.into());
+        }
+    }
+    let mut s = String::new();
+    f.take(4097).read_to_string(&mut s).map_err(|_| error)?;
+    if s.len() > 4096 {
+        return Err(error.into());
+    }
+    Ok(s.trim_end().to_owned())
 }
 
 async fn service(config: &Config, policy: Option<&std::path::Path>) -> Result<Service, Failure> {
@@ -61,73 +68,116 @@ async fn service(config: &Config, policy: Option<&std::path::Path>) -> Result<Se
     })
 }
 
-pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
-    let url = cli
-        .server_url
-        .clone()
-        .or_else(|| std::env::var("COMITIA_SERVER_URL").ok());
-    if let Command::Version = cli.command {
-        return Ok(Some(
-            json!({"name":"comitia-rs","version":env!("CARGO_PKG_VERSION")}),
-        ));
+pub enum Endpoint<'a> {
+    Local(Service, &'a str),
+    Remote(&'a str, &'a str),
+}
+
+impl Endpoint<'_> {
+    pub async fn call(&self, route: &str, body: Value) -> Result<Value, Error> {
+        match self {
+            Self::Local(service, secret) => service.call(secret, route, body).await,
+            Self::Remote(url, secret) => comitia_http::client(url, secret, route, body).await,
+        }
     }
+}
+
+fn input() -> Result<Value, Error> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(2_097_153)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Invalid)?;
+    if bytes.len() > 2_097_152 {
+        return Err(Error::Invalid);
+    }
+    comitia_http::decode_request(&bytes)
+}
+
+pub async fn execute(cli: Cli, name: &str) -> Result<Option<Value>, Failure> {
+    if let Command::Version = cli.command {
+        let mut version = json!({"name":name,"version":env!("CARGO_PKG_VERSION")});
+        if name == "comitia" {
+            version["revision"] = json!(option_env!("COMITIA_BUILD_REVISION").unwrap_or("unknown"));
+            version["dirty"] = json!(option_env!("COMITIA_BUILD_DIRTY").unwrap_or("unknown"));
+        }
+        return Ok(Some(version));
+    }
+    let from_env = std::env::var("COMITIA_SERVER_URL")
+        .ok()
+        .filter(|v| !v.is_empty());
+    let url = cli.server_url.clone().or_else(|| from_env.clone());
     if matches!(
         cli.command,
-        Command::Mcp
+        Command::Mcp { .. }
             | Command::Call { .. }
-            | Command::Replay { .. }
-            | Command::Cursor { .. }
-            | Command::ServerInfo
+            | Command::Client(_)
+            | Command::CredentialCheck { .. }
     ) {
+        // A wrapper-provided credential must stay pinned to its selected server,
+        // even when a global flag follows the subcommand.
+        if from_env.is_some() && url != from_env && cli.credential_file.is_none() {
+            return Err("server override conflicts with credential endpoint".into());
+        }
         let secret = credential(&cli)?;
-        if let Command::Mcp = cli.command {
-            comitia_http::mcp(url.as_deref().ok_or("mcp requires --server-url")?, &secret).await?;
+        if let Command::Mcp { sessions_dir } = cli.command {
+            let sessions_dir = sessions_dir.or_else(|| {
+                std::env::var_os("COMITIA_SESSIONS_DIR")
+                    .filter(|value| !value.is_empty())
+                    .map(std::path::PathBuf::from)
+            });
+            comitia_http::mcp_with_sessions(
+                url.as_deref().ok_or("mcp requires --server-url")?,
+                &secret,
+                sessions_dir.as_deref(),
+            )
+            .await?;
             return Ok(None);
         }
-        let (route, body) = match &cli.command {
-            Command::ServerInfo => ("server_info".to_owned(), json!({})),
-            Command::Cursor { context_id } => (
-                "messages/cursor".to_owned(),
-                json!({"context_id":context_id}),
-            ),
-            Command::Replay {
+        let endpoint = match &url {
+            Some(url) => Endpoint::Remote(url, &secret),
+            None => {
+                let config = Config::load(cli.config.as_deref(), cli.overrides)?;
+                Endpoint::Local(
+                    service(&config, cli.identity_policy.as_deref()).await?,
+                    &secret,
+                )
+            }
+        };
+        let v1 = name == "comitia";
+        let result = match cli.command {
+            Command::Call { route } => endpoint.call(&route, input()?).await?,
+            Command::CredentialCheck {
                 context_id,
-                after,
-                limit,
-            } => (
-                "messages/replay".to_owned(),
-                json!({"context_id":context_id,"after":after,"limit":limit}),
-            ),
-            Command::Call { route } => {
-                let mut bytes = Vec::new();
-                std::io::stdin()
-                    .take(2_097_153)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| Error::Invalid)?;
-                if bytes.len() > 2_097_152 {
-                    return Err(Error::Invalid.into());
+                permissions,
+            } => {
+                let Endpoint::Local(s, raw) = endpoint else {
+                    return Err("credential-check requires local configuration".into());
+                };
+                s.check_permissions(raw, &context_id, permissions).await?;
+                json!({"ok":true})
+            }
+            Command::Client(command) => {
+                if let Client::Watch(watch) = *command {
+                    watch.run(&endpoint, v1).await?;
+                    return Ok(None);
                 }
-                let body = comitia_http::decode_request(&bytes)?;
-                (route.clone(), body)
+                let Request(route, body, field) = command.request()?;
+                let mut response = endpoint.call(route, body).await?;
+                if v1 {
+                    response = comitia_http::legacy_response(route, response)?;
+                }
+                match field {
+                    "" => response,
+                    "cursor" => json!({"sequence":response["cursor"]}),
+                    "ok" => json!({"ok":true}),
+                    "archived" => json!({"archived":true}),
+                    _ => response.get_mut(field).ok_or(Error::Internal)?.take(),
+                }
             }
             _ => unreachable!(),
         };
-        let response = if let Some(url) = url {
-            comitia_http::client(&url, &secret, &route, body).await?
-        } else {
-            let config = Config::load(cli.config.as_deref(), cli.overrides)?;
-            service(&config, cli.identity_policy.as_deref())
-                .await?
-                .call(&secret, &route, body)
-                .await?
-        };
-        let output = match cli.command {
-            Command::Cursor { .. } => json!({"sequence":response["cursor"]}),
-            Command::Replay { .. } => response["messages"].clone(),
-            Command::ServerInfo => response["server_info"].clone(),
-            _ => response,
-        };
-        return Ok(Some(output));
+        return Ok(Some(result));
     }
     if matches!(
         cli.command,
@@ -157,7 +207,12 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
             }
             Command::RecoverAdmin { principal_id } => {
                 let service = Service::new(Store::open(&config, false).await?);
-                Ok(Some(service.recover_admin(&principal_id).await?))
+                let recovered = service.recover_admin(&principal_id).await?;
+                Ok(Some(if name == "comitia" {
+                    comitia_http::legacy_response("recover-admin", recovered)?
+                } else {
+                    recovered
+                }))
             }
             Command::Serve { listen } => {
                 let service = service(&config, cli.identity_policy.as_deref()).await?;
@@ -170,7 +225,7 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
     Ok(Some(crate::operator(cli).await?))
 }
 
-pub fn finish(result: Result<Option<Value>, Failure>) -> ExitCode {
+pub fn finish(result: Result<Option<Value>, Failure>, v1: bool) -> ExitCode {
     match result {
         Ok(value) => {
             if let Some(value) = value {
@@ -179,7 +234,11 @@ pub fn finish(result: Result<Option<Value>, Failure>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(Failure(code, message)) => {
-            eprintln!("{message}");
+            if v1 {
+                eprintln!("{}", json!({"error":message}));
+            } else {
+                eprintln!("{message}");
+            }
             ExitCode::from(code)
         }
     }

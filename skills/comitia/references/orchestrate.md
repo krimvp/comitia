@@ -53,7 +53,7 @@ Workers report with typed messages carrying their `task_id`, not free-text tags:
 - `comitia.verification-result.v1` per check: `passed`/`failed` with
   `evidence_refs`, or `not_run` with `reason`.
 
-Status never completes a task. Full reviews/logs go in scratch files; messages
+Status never completes a task. Full reviews/logs belong in scratch files; messages
 carry the summary and path. Use bounded `wait_messages` when caught up, or a
 `comitia watch` watcher instance (coordinate step 3) to be woken; process then ack
 on the same consumer instance. Durable handling deduplicates committed effects
@@ -122,7 +122,7 @@ it does not grant merge authority.
 
 The external gate validates authenticated issuer/requester/reviewer session IDs,
 expected responders, all approvals, required checks, exact current artifact and
-freshness. Go's `VerifyMergeCertificate` verifies that snapshot only. Independently
+freshness. Rust's `verify_certificate` verifies that snapshot only. Independently
 read through a chosen high-water mark for later changes-requested verdicts,
 replacement requests, policy changes, cancellations or changed task attempts.
 Require current head, green CI, correct base and host mergeability; recheck head

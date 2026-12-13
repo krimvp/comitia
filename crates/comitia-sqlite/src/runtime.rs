@@ -13,6 +13,23 @@ pub fn expected_history() -> impl Iterator<Item = (i64, &'static [u8])> {
     SCHEMA.iter().map(|m| (m.version, m.checksum.as_ref()))
 }
 
+// Alpha.5 retired an obsolete name in the first SQL comment. The statements
+// are byte-identical. Accept only the two pinned digests for this transition,
+// without rewriting an installed ledger or masking future drift.
+pub fn matches_checksum(version: i64, actual: &[u8], expected: &[u8]) -> bool {
+    const PREVIOUS: &[u8] = &[
+        237, 223, 50, 28, 4, 122, 97, 220, 153, 144, 120, 40, 170, 79, 67, 58, 202, 47, 142, 170,
+        84, 140, 215, 74, 58, 205, 182, 191, 253, 161, 51, 123, 19, 145, 59, 98, 55, 98, 118, 88,
+        140, 85, 107, 51, 6, 92, 46, 203,
+    ];
+    const CURRENT: &[u8] = &[
+        219, 195, 112, 76, 12, 54, 136, 201, 157, 184, 60, 31, 89, 84, 56, 21, 57, 181, 59, 105,
+        25, 141, 84, 176, 212, 37, 77, 191, 93, 186, 12, 47, 234, 244, 29, 26, 47, 103, 230, 107,
+        151, 113, 170, 167, 84, 34, 194, 232,
+    ];
+    actual == expected || (version == 1 && actual == PREVIOUS && expected == CURRENT)
+}
+
 const APP: i64 = 0x434d5253;
 const FENCE: i64 = 10001;
 
@@ -51,10 +68,11 @@ async fn history(conn: &mut SqliteConnection) -> Result<usize, &'static str> {
         .await
         .map_err(|_| INCOMPATIBLE)?;
     if applied.len() < 4
-        || !applied.iter().map(|m| (m.version, &m.checksum)).eq(SCHEMA
-            .iter()
-            .take(applied.len())
-            .map(|m| (m.version, &m.checksum)))
+        || applied.len() > SCHEMA.iter().count()
+        || !applied.iter().zip(SCHEMA.iter()).all(|(m, expected)| {
+            m.version == expected.version
+                && matches_checksum(m.version, &m.checksum, &expected.checksum)
+        })
     {
         return Err(INCOMPATIBLE);
     }
@@ -109,7 +127,7 @@ pub async fn migrate(path: &Path) -> Result<Value, &'static str> {
     native_status(path, true).await
 }
 
-/// New databases are exclusive to the Rust service. Never adopt a Go file.
+/// New databases are exclusive to the Rust service. Never adopt a legacy file.
 pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str> {
     let normalized = trusted_path(path)?;
     let path = normalized.as_path();
@@ -126,7 +144,7 @@ pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str>
             .map_err(|_| "bootstrap requires an unused private database path")?;
         check_file(path)?;
     } else if !is_native(path) {
-        return Err("expected a Rust database. Keep Go databases offline");
+        return Err("expected a Rust database. Keep legacy databases offline");
     }
     source_files(path, true)?;
     let options = SqliteConnectOptions::new()

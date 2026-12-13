@@ -2,8 +2,8 @@
 
 ## Using the inspector
 
-Run `comitia serve --listen 127.0.0.1:8080` and open
-[the inspector](http://127.0.0.1:8080/ui/). It is embedded in the Go binary;
+With a provisioned database, run `comitia serve --listen 127.0.0.1:8080` and open
+[the inspector](http://127.0.0.1:8080/ui/). It is embedded in the Rust binary;
 no frontend build, Node installation, or separate hosting service is needed.
 Enter a session credential with read grants for the contexts you want to inspect.
 For an observer-only session, delegate with `--permissions read`.
@@ -39,9 +39,7 @@ revoked read access clears the inspector's loaded data on the next failed reques
 Context discovery is paginated: `comitia context-list --limit 100 --after-id ID`
 or HTTP `POST /v1/contexts/list` with `{"after_id":"", "limit":100}`.
 Use the last returned context ID as the next cursor. Only effective read grants
-are included, including for administrators. Custom `ReadStore` implementations
-must provide `ContextCandidates(sessionID, afterID, limit)`; the service checks
-effective grants before returning candidates to callers.
+are included, including for administrators.
 
 Filters and thread links cover loaded history, not an implicit global search.
 Replay loads up to 100 messages per refresh and keeps at most 5,000 per window;
@@ -115,59 +113,6 @@ lanes. Both session and self-reported instance recipient lists are displayed;
 Server-side time-range aggregation and recorded read receipts remain future
 work. Inspecting an arrow never advances an agent's acknowledgement cursor.
 
-## Future execution view
-
-The [dated execution-view design record](history/inspector-execution-view-20261005.md)
-preserves the speculative transcript UI proposal. Current events are described
-in [execution telemetry](execution-telemetry.md).
-
 ## Validation
 
-Go tests cover context scoping, cursor pagination through unreadable candidates,
-revocation, credential expiry, HTTP client parity, and static asset restrictions.
-Node's built-in tests cover stale generations, deduplication, replay cursors,
-filter combinations, nested reply membership, the context tree, locked children
-(never requested) and archived markers. Existing race, crash recovery,
-and multi-process checks continue to run in CI. No frontend packages are needed
-to build or use the inspector. A separate CI job uses pinned Playwright/Chromium
-to check actual keyboard selection, three-second polling, disclosure and scroll
-preservation, changed metadata/replies, mobile/tablet modal focus and return,
-5,000-message window navigation, safe payload previews, pinned lanes, Follow latest,
-and computed presence/diagram text contrast and size.
-The browser suite serves the embedded assets when `COMITIA_BINARY` is supplied;
-it exercises roles against a real temporary database.
-
-To run the browser suite locally:
-
-```sh
-npm ci --prefix pkg/httpapi/ui-tests/browser
-pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install chromium
-GOTOOLCHAIN=go1.24.13 GOFLAGS=-buildvcs=false go build -o /tmp/comitia-inspector ./cmd/comitia
-COMITIA_BROWSER_REQUIRED=1 COMITIA_BINARY=/tmp/comitia-inspector node --test pkg/httpapi/ui-tests/browser/*.test.mjs
-```
-
-Without Playwright/Chromium the browser suite skips cleanly; set
-`COMITIA_BROWSER_REQUIRED=1` to require it. `COMITIA_PLAYWRIGHT_MODULE` and
-`COMITIA_CHROMIUM` can point to an existing module and browser executable.
-The embedded test server uses a temporary home/database and is stopped after
-the tests.
-
-
-## Implementation boundaries
-
-The HTTP adapter serves embedded HTML/CSS/JavaScript and authenticated JSON.
-Requests reject redirects and omit ambient cookies; the server never injects an owner credential. Text is rendered as text nodes, never HTML. Reference links open only
-on user interaction. Unknown schemas remain raw JSON without executing content.
-Context changes abort in-flight requests; generation checks reject stale responses.
-
-Presence rows update in place while displayed, preserving focus and expanded
-resume metadata. They show historical activity, not running-process proof.
-Unavailable or malformed presence clears old rows and shows “Instances unavailable”
-while messages remain usable. Loss of message access clears the conversation.
-See [presence](presence.md) for the metadata contract.
-
-The interaction map counts directed sender/recipient pairs over loaded messages;
-reciprocal routes and self loops remain distinct. Task/type/search filters change
-counts; agent and route focus do not. A paginated keyboard connection list exposes
-every route. Dense maps show up to 16 sessions with a limit notice. Names are labels;
-full session IDs remain available. Addressing is visible to all context readers.
+The [embedded assets](../pkg/httpapi/ui/) ship with the HTTP adapter. [Browser checks](../pkg/httpapi/ui-tests/browser/) exercise the inspector. Use [the test instructions](../CONTRIBUTING.md#test) with the `comitia` binary and an isolated store.

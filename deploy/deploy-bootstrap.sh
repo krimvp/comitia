@@ -25,6 +25,5 @@ import json, os, pathlib
 d = json.loads((pathlib.Path(os.environ['HOME_DIR']) / 'owner.json').read_text())
 print('owner principal id :', d['principal']['ID'])
 print('owner session  id  :', d['credential']['Session']['ID'])
-print('token prefix       :', d['credential']['Token'][:10])
 print('session expires    :', d['credential']['Session']['ExpiresAt'])
 PY

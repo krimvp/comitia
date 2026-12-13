@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn, execFileSync} from 'node:child_process';
 let server, browser, base, liveMessages, taskTitle, tasksAvailable, participantsAvailable, resume, expired, daemon, daemonHome, embedded;
-let unavailable;
+let unavailable, fixtureOwner;
 try {
   const {chromium} = await import(process.env.COMITIA_PLAYWRIGHT_MODULE || 'playwright');
   browser = await chromium.launch({headless:true,...(process.env.COMITIA_CHROMIUM?{executablePath:process.env.COMITIA_CHROMIUM}:{})});
@@ -21,6 +21,8 @@ async function startEmbedded() {
   const reserve=createServer();await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));
   const port=reserve.address().port;await new Promise(resolve=>reserve.close(resolve));
   daemonHome=await mkdtemp(join(tmpdir(),'comitia-inspector-'));
+  fixtureOwner = JSON.parse(execFileSync(process.env.COMITIA_BINARY,
+    ['--db',join(daemonHome,'test.db'),'bootstrap'],{env:{HOME:daemonHome,COMITIA_BOOTSTRAP_CREDENTIAL:'fixture'},stdio:['ignore','pipe','ignore']})).credential.Token;
   daemon=spawn(process.env.COMITIA_BINARY,['--db',join(daemonHome,'test.db'),'serve','--listen',`127.0.0.1:${port}`],{env:{PATH:process.env.PATH,HOME:daemonHome},stdio:'ignore'});
   let failure;daemon.on('error',error=>failure=error);
   embedded=`http://127.0.0.1:${port}`;
@@ -415,7 +417,7 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
   const env = {PATH:process.env.PATH, HOME:daemonHome, COMITIA_BOOTSTRAP_CREDENTIAL:'fixture'};
   const run = (...args) => JSON.parse(execFileSync(process.env.COMITIA_BINARY,
     ['--db', join(daemonHome,'test.db'), ...args], {env,encoding:'utf8'}));
-  env.COMITIA_CREDENTIAL = run('bootstrap').credential.Token;
+  env.COMITIA_CREDENTIAL = fixtureOwner;
   const workspace = run('workspace-create','--name','Test');
   run('context-create','--workspace-id',workspace.ID,'--name','Release');
   const login = async token => {

@@ -17,7 +17,6 @@ SCRIPT = helpers.SCRIPTS/'comitia_backup.py'
 
 class BackupTest(helpers.Base):
     setUpClass = classmethod(helpers.RealBinaryTest.setUpClass.__func__)
-    tearDownClass = classmethod(helpers.RealBinaryTest.tearDownClass.__func__)
 
     def setUp(self):
         super().setUp()
@@ -51,6 +50,7 @@ class BackupTest(helpers.Base):
     def test_online_backup_includes_uncheckpointed_wal_and_matching_private_files(self):
         # Keep a connection open so the command's last close cannot checkpoint the WAL.
         with sqlite3.connect(self.db) as held:
+            self.assertEqual(held.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
             held.execute('SELECT count(*) FROM messages').fetchone()
             self.run('send', '--context-id', self.cid, '--dedupe-key', 'committed',
                      '--body', 'in WAL', token=self.worker)
@@ -185,10 +185,10 @@ class BackupTest(helpers.Base):
     def test_snapshot_checks_integrity_and_foreign_keys(self):
         with sqlite3.connect(self.db) as db:
             db.execute("UPDATE contexts SET workspace_id='missing' WHERE id=?", (self.cid,))
-        self.command('snapshot', '--root', self.root, '--output', self.bundle, error='foreign key')
+        self.command('snapshot', '--root', self.root, '--output', self.bundle, error='integrity')
         self.assertFalse(self.bundle.exists())
         self.db.write_bytes(b'corrupt database')
-        self.command('snapshot', '--root', self.root, '--output', self.bundle, error='database')
+        self.command('snapshot', '--root', self.root, '--output', self.bundle, error='SQLite')
         self.assertFalse(self.bundle.exists())
 
     def test_restore_rechecks_expiry_and_rejects_symlinked_bundle_files(self):
@@ -209,6 +209,27 @@ class BackupTest(helpers.Base):
         credential.symlink_to(self.root/'credentials/owner.json')
         self.drill_restore(error='symlink')
         self.assertFalse(self.restored.exists())
+
+    def test_restore_checks_the_native_schema_and_recorded_floor(self):
+        snapshot = self.snapshot()
+        schema = snapshot['checks']['database']
+        self.assertEqual(schema['format'], 'rust')
+        self.assertTrue(schema['verified'])
+        self.assertEqual(schema['pending'], 0)
+        manifest = self.bundle/'manifest.json'
+        value = json.loads(manifest.read_text())
+        self.assertEqual(value['rollback_floor']['schema'], schema['version'])
+        self.assertEqual(value['rollback_floor']['version'], snapshot['checks']['server_info']['version'])
+        value['rollback_floor']['schema'] += 1
+        manifest.write_text(json.dumps(value))
+        self.drill_restore(error='rollback floor')
+        self.assertFalse(self.restored.exists())
+
+    def test_snapshot_rejects_modified_migration_history(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE _sqlx_migrations SET checksum=x'00' WHERE version=1")
+        self.command('snapshot', '--root', self.root, '--output', self.bundle, error='failed')
+        self.assertFalse(self.bundle.exists())
 
     def test_invalid_delegate_is_reported_and_cannot_be_selected_for_drill(self):
         document = json.loads((self.root/'credentials/codex.json').read_text())

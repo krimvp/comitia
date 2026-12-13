@@ -1,4 +1,4 @@
-//! Strict JSON decoding and the Go v1 record aliases. Never translate opaque
+//! Strict JSON decoding and the v1 record aliases. Never translate opaque
 //! envelope payloads, self-reported instances, or already tagged role records.
 use comitia_service::Error;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -14,6 +14,7 @@ pub(crate) const CANONICAL: &str = "canonical";
 pub(crate) fn route(name: &str) -> Option<&'static str> {
     [
         "server_info",
+        "storage_status",
         "instances/list",
         "instances/resume",
         "messages/schemas/list",
@@ -232,11 +233,11 @@ fn record(value: &mut Value, canonical: bool) -> Result<(), Error> {
                 record(inner, canonical)?;
             }
         }
-        for &(snake, go) in FIELDS {
+        for &(snake, legacy) in FIELDS {
             if canonical {
-                alias(map, go, snake)?;
+                alias(map, legacy, snake)?;
             } else {
-                alias(map, snake, go)?;
+                alias(map, snake, legacy)?;
             }
         }
     }

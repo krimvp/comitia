@@ -21,7 +21,7 @@ ownership is (authenticated session, context, instance); concurrent consumers
 must not share one cursor. Reusing the same credential does not authenticate an
 instance as a particular process.
 
-For Go/MCP/HTTP consumers:
+Use this sequence with MCP and HTTP consumers.
 
 1. Read `message_cursor` for the consumer instance.
 2. Replay pages after that cursor; use wait when caught up. Keep filters fixed
@@ -68,14 +68,13 @@ completion logic.
 ## Scoped conversations and durable requests
 
 `get_message(context_id, message_id)`, CLI `message-get --context-id ID
---message-id ID`, HTTP POST `/v1/messages/get` with those two snake_case fields,
-and Go's optional `MessageQueryAPI.GetMessage(ctx, token, contextID, messageID)`
+--message-id ID`, and HTTP POST `/v1/messages/get` with those two snake_case fields
 read one message under the context's read permission. Missing or foreign message
 IDs return forbidden, so lookup cannot reveal messages in other contexts.
 
 For request/reply consumers, combine `reply_to`, `thread_id` and authenticated
 `from_session` selectors as needed. The [filter reference](message-protocol.md#filtered-replay-and-waiting)
-owns their matching rules and CLI spellings.
+defines their matching rules.
 
 Unknown or foreign reply/thread roots return forbidden. `from_session` may name
 a historical revoked/expired author; it matches immutable provenance, not current
@@ -83,20 +82,11 @@ presence. Server-authored `comitia.task-event.v1` messages carry the session
 whose task mutation was authorized, so `from_session` matches them too; add
 `schema` to exclude them. Task events never reply to anything. Queries require read permission, preserve count/byte limits and
 `scanned_through`, and never narrow what another context reader can see.
-SQLite uses a new indexed `message_replies` side table and an author index.
-Custom stores must opt into `MessageQueryStore.SupportsMessageQueries()` and honor
-all three filters; otherwise scoped reads return an explicit unsupported error.
-No existing exported interface gains methods. `LookupMessage` handles optional
-API capability detection.
+Never retry a failed scoped read by dropping its filters. Use `server_info`
+and the running MCP tool schemas to verify support.
 
-New HTTP clients probe `/v1/messages/query-support` before scoped reads or lookup,
-once per client after a success.
-Old servers return a clear “unsupported by this server” error; clients never
-retry without filters. This protects against both strict endpoint DTO servers
-and older servers that ignore unknown union fields. Unset new fields are omitted,
-and old clients continue making plain reads against new servers.
-
-Create a request with a stable dedupe key and this envelope:
+Create a request with a stable dedupe key and this envelope. Substitute
+the current artifact, responder session and a future deadline.
 
 ```json
 {
@@ -104,7 +94,7 @@ Create a request with a stable dedupe key and this envelope:
   "recipient_session_ids": ["RESPONDER_SESSION"],
   "payload": {
     "operation": "review",
-    "instructions": "Review the exact head and run the race suite",
+    "instructions": "Review the exact head and run the integration suite",
     "expected_responders": ["RESPONDER_SESSION"],
     "deadline": "2026-12-01T12:00:00Z",
     "artifact_refs": ["pr:owner/repo#65@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
@@ -181,17 +171,13 @@ and carries matching task ID, if present. Its payload contains:
 Artifact/head must match byte for byte, with a full lowercase 40/64-character SHA.
 Approvals must be `approval.v1` messages replying to that request in the same
 context. The append service checks durable correlation. It does not authorize a
-merge. Go's `VerifyMergeCertificate(cert, request, approvals, policy,
-currentArtifact, now)` additionally checks authenticated issuer/requester/reviewer
-roles, expected responders, request/task correlation, required checks, approved
-verdicts, exact current artifact and issuance/expiry. Feed it records from
-authenticated Comitia reads and the head fetched from GitHub. It verifies a
-snapshot; callers must supply all certificate approvals and independently enforce
-a maximum certificate/review age in their policy. `VerifyMergeCertificateWithOptions`
-adds opt-in rules: `DistinctReviewers` (one session per role),
-`ForbidRequesterReview`, `ForbidIssuerReview`, and `Replies`, every `approval.v1`
-reply to the request read through issuance; a counted reviewer's changes-requested
-verdict on the current artifact after their approval and by `issued_at` fails.
+merge. External gates must verify authenticated issuer, requester and reviewer
+roles, expected responders, task correlation, required checks, independent
+reviewers, approved verdicts, exact current artifact, issuance, expiry and
+maximum review age. Fetch the head independently. Provide all approval records
+and check for intervening changes-requested verdicts. The Rust library's
+`comitia_service::review::verify_certificate` checks a supplied snapshot.
+The gate owns the completeness of that snapshot.
 
 Before using that snapshot, the gate reads through a chosen high-water mark and
 invalidates it on any newer changes-requested verdict, replacement request, policy
@@ -225,7 +211,7 @@ External one-shot protocol:
 The server checks receipt certificate/head/key correlation; consumers still check
 the authenticated receipt sender against the external merger assignment and compare
 its evidence with GitHub. Any writer may append receipts, so
-`AuthoritativeMergeReceipt(cert, receipts, merger)` counts only the merger's
+`comitia_service::review::authoritative_receipt` counts only the merger's
 matching receipts, returning the earliest, or a conflict if they disagree. Comitia dedupe makes receipt publication recoverable, not
 GitHub mutation atomic. External reservation and reconciliation supply one-shot
 consumption. A lease can serialize controllers, but expired leases alone do not

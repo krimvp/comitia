@@ -24,7 +24,6 @@ import install_linux_service as installer
 
 class CredentialsTest(helpers.Base):
     setUpClass = classmethod(helpers.RealBinaryTest.setUpClass.__func__)
-    tearDownClass = classmethod(helpers.RealBinaryTest.tearDownClass.__func__)
 
     def setUp(self):
         super().setUp()
@@ -90,11 +89,18 @@ class CredentialsTest(helpers.Base):
         self.addCleanup(server.terminate)
         for _ in range(100):
             try:
-                urllib.request.urlopen(self.context['server_url']+'/ui/', timeout=1).close()
+                urllib.request.urlopen(self.context['server_url']+'/readyz', timeout=1).close()
                 return
             except OSError:
                 time.sleep(0.02)
         self.fail('test server did not start')
+
+    def test_rotation_rejects_nonlocal_saved_endpoint_before_sending_owner(self):
+        owner = json.loads(self.credential('owner').read_text())
+        with mock.patch.object(local.urllib.request, 'build_opener') as opener:
+            with self.assertRaisesRegex(RuntimeError, 'loopback'):
+                local.mint_owner('http://example.org:8390', owner)
+            opener.assert_not_called()
 
     def test_rotation_survives_old_owner_expiry_and_preserves_permissions(self):
         self.start_server()
@@ -203,6 +209,20 @@ class CredentialsTest(helpers.Base):
             local.rotate_credentials(self.root, self.run)
         self.assertEqual(self.snapshot(), before)
 
+    def test_offline_last_admin_recovery_can_rotate_the_shared_installation(self):
+        expired = json.loads(self.credential('owner').read_text())
+        principal = expired['credential']['Session']['PrincipalID']
+        with self.assertRaisesRegex(RuntimeError, 'conflict'):
+            self.run('recover-admin', '--principal-id', principal)
+        self.expire('owner')
+        rescue = self.root/'rescue.json'
+        local.private_json(rescue, self.run('recover-admin', '--principal-id', principal))
+        self.start_server()
+        local.rotate_credentials(self.root, self.run, owner_credential=rescue, revoke_old=True)
+        for name in ('owner', 'codex', 'claude'):
+            self.run('participants', '--context-id', self.context['context_id'], token=local.token(self.credential(name)))
+        self.assertNotEqual(local.token(self.credential('owner')), local.token(rescue))
+
     def test_archived_context_does_not_prevent_rotation(self):
         self.start_server()
         owner = local.token(self.credential('owner'))
@@ -262,15 +282,11 @@ class CredentialsTest(helpers.Base):
                                (document['grants'][0]['ExpiresAt'] if change == 'expires_at' else None,
                                 document['grants'][0]['ID']))
 
-    def test_binary_without_credential_check_falls_back_to_participants(self):
+    def test_repair_fails_closed_without_a_permission_check(self):
         def older(*command, **kwargs):
             if command[0] == 'credential-check':
-                raise RuntimeError('Comitia credential-check failed: {"error":"unknown command \\"credential-check\\""}')
+                raise RuntimeError('unknown command credential-check')
             return self.run(*command, **kwargs)
-        local.validate_credential(older, self.credential('codex'), self.context['context_id'])
-        document = json.loads(self.credential('codex').read_text())
-        with sqlite3.connect(self.root/'data/comitia.db') as db:
-            db.execute('UPDATE grants SET revoked_at=? WHERE id=?', ('2000-01-01T00:00:00Z', document['grants'][0]['ID']))
         with self.assertRaisesRegex(RuntimeError, 'codex.*unusable'):
             local.validate_credential(older, self.credential('codex'), self.context['context_id'])
 
@@ -357,35 +373,29 @@ class BuildProvenanceTest(unittest.TestCase):
                         return subprocess.CompletedProcess(command, 0, 'a'*40+'\n', '')
                     if command[:2] == ['git', 'status']:
                         return subprocess.CompletedProcess(command, 0, status, '')
-                    if command[:2] == ['go', 'build']:
-                        Path(command[command.index('-o')+1]).write_bytes(b'binary')
-                        return subprocess.CompletedProcess(command, 0)
+                    if command[1:] == ['version']:
+                        return subprocess.CompletedProcess(command, 0, json.dumps({'name':'comitia','version':'1.0'}), '')
+                    if command[:2] == ['cargo', 'build']:
+                        self.assertIn('--locked', command)
+                        self.assertIn('--release', command)
+                        self.assertEqual(kwargs['env']['COMITIA_BUILD_REVISION'], 'a'*40)
+                        self.assertEqual(kwargs['env']['COMITIA_BUILD_DIRTY'], dirty)
+                        built = root/'custom-target/comitia'
+                        built.parent.mkdir()
+                        built.write_bytes(b'binary')
+                        output = json.dumps({'reason':'compiler-artifact','target':{'name':'comitia'},
+                                             'executable':str(built)})
+                        return subprocess.CompletedProcess(command, 0, output, '')
                     self.fail(command)
                 with mock.patch.object(local.subprocess, 'run', side_effect=run):
-                    local.install_binary(root)
-                build = next(command for command in commands if command[0] == 'go')
-                self.assertIn('-ldflags', build)
-                flags = build[build.index('-ldflags')+1]
-                # The whole flag string: the linker ignores -X for a package that does not exist.
-                self.assertEqual(flags, '-X github.com/krimvp/comitia/pkg/comitia.Revision='+'a'*40
-                                 +' -X github.com/krimvp/comitia/pkg/comitia.Dirty='+dirty)
+                    installed = local.install_binary(root)
+                self.assertEqual(installed.read_bytes(), b'binary')
+                self.assertEqual(helpers.mode(installed), 0o700)
 
     def test_git_unavailable_build_stamps_unknown(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root/'bin').mkdir()
-            commands = []
-            def run(command, **kwargs):
-                if command[0] == 'git':
-                    raise FileNotFoundError('git unavailable')
-                commands.append(command)
-                Path(command[command.index('-o')+1]).write_bytes(b'binary')
-                return subprocess.CompletedProcess(command, 0)
-            with mock.patch.object(local.subprocess, 'run', side_effect=run):
-                local.install_binary(root)
-            self.assertIn('-ldflags', commands[0])
-            self.assertEqual(commands[0][commands[0].index('-ldflags')+1],
-                             '-X github.com/krimvp/comitia/pkg/comitia.Revision=unknown -X github.com/krimvp/comitia/pkg/comitia.Dirty=unknown')
+        with mock.patch.object(local.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertEqual(local.build_metadata(), {'COMITIA_BUILD_REVISION':'unknown',
+                                                       'COMITIA_BUILD_DIRTY':'unknown'})
 
     def test_clean_checkout_stays_clean_after_import(self):
         repo = Path(__file__).resolve().parent.parent
@@ -402,10 +412,10 @@ class BuildProvenanceTest(unittest.TestCase):
             (root/'node_modules/pkg').mkdir(parents=True)
             (root/'node_modules/pkg/index.js').write_text('')
             (root/'tool.pyc').write_bytes(b'')
-            flags = subprocess.run([sys.executable, '-c', 'import comitia_install; print(comitia_install.build_flags())'],
+            flags = subprocess.run([sys.executable, '-c', 'import comitia_install; print(comitia_install.build_metadata()["COMITIA_BUILD_DIRTY"])'],
                                    cwd=root/'scripts', env=env, check=True, capture_output=True, text=True).stdout
             self.assertTrue((root/'scripts/__pycache__').is_dir())
-            self.assertIn('github.com/krimvp/comitia/pkg/comitia.Dirty=false', flags)
+            self.assertEqual(flags.strip(), 'false')
 
 
 if __name__ == '__main__':

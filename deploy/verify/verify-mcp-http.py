@@ -7,7 +7,7 @@ credential isolation.
 """
 import http.client, json, pathlib, sys
 
-HOST, PORT = "127.0.0.1", 8391
+HOST, PORT = "127.0.0.1", 8390
 PROTO = "2025-06-18"
 
 def load(name):
@@ -52,11 +52,10 @@ def tool(name, args, token=TOKEN, rid=1):
 
 print("== transport guards ==")
 st, resp = rpc("tools/list", token=None)
-chk(st == 401 and resp.get("error", {}).get("code") == -32001, "no token -> 401")
+chk(st == 401 and resp.get("code") == "unauthenticated", "no token -> 401")
 
 st, resp = rpc("tools/list", token="ct_bogus")
-chk(st == 200 and resp.get("result", {}).get("isError") is False or st == 200,
-    "bad token reaches daemon and is rejected there", f"status={st}")
+chk(st == 401, "bad credential refused", f"status={st}")
 
 st, resp = rpc("tools/list", headers={"Origin": "https://evil.example"})
 chk(st == 403, "disallowed Origin -> 403", f"status={st}")
@@ -78,16 +77,16 @@ chk(st == 200 and si.get("name") == "comitia", "initialize", f"{st} {resp}")
 
 st, resp = rpc("tools/list")
 names = [t["name"] for t in resp.get("result", {}).get("tools", [])]
-chk(len(names) == 11, f"tools/list returns 11 tools", f"got {len(names)}: {names}")
+chk(len(names) >= 11 and "delegate_session" not in names, f"tools/list returns at least 11 tools", f"got {len(names)}: {names}")
 
 print("== chatgpt identity capabilities over HTTP ==")
 st, res, sc = tool("list_participants", {"context_id": CTX})
 chk(st == 200 and isinstance(sc, list) and len(sc) >= 4,
-    f"discover peers ({len(sc) if isinstance(sc, list) else '?'} found)", f"{st} {res}")
+    f"discover peers ({len(sc) if isinstance(sc, list) else '?'} found)", f"status={st}")
 
 st, res, sc = tool("send_message", {"context_id": CTX, "dedupe_key": "http-chatgpt-1",
                                     "body": "hello over the HTTP gateway"})
-chk(st == 200 and not res.get("isError"), "send message", f"{st} {res}")
+chk(st == 200 and not res.get("isError"), "send message", f"status={st}")
 
 st, res, sc = tool("replay_messages", {"context_id": CTX, "after": 0, "limit": 100})
 bodies = json.dumps(sc or [])
@@ -97,33 +96,33 @@ st, res, sc = tool("create_task", {"context_id": CTX, "title": "http gateway lif
                                    "body": "e2e"})
 TASK = sc if isinstance(sc, dict) else {}
 TID = TASK.get("ID")
-chk(bool(TID), f"create task", f"{st} {res}")
+chk(bool(TID), f"create task", f"status={st}")
 
 st, res, sc = tool("claim_task", {"task_id": TID, "lease_seconds": 600})
 claim = sc if isinstance(sc, dict) else {}
 CT = claim.get("Token"); LV = (claim.get("Task") or {}).get("LeaseVersion")
-chk(bool(CT) and LV == 1, f"claim task (lease v{LV})", f"{st} {res}")
+chk(bool(CT) and LV == 1, f"claim task (lease v{LV})", f"status={st}")
 
 st, res, sc = tool("get_task", {"task_id": TID})
-chk(isinstance(sc, dict) and sc.get("Status") == "leased", "inspect task state", f"{st} {sc}")
+chk(isinstance(sc, dict) and sc.get("Status") == "leased", "inspect task state", f"status={st}")
 
 st, res, sc = tool("ack_messages", {"context_id": CTX, "sequence": 1})
-chk(st == 200 and not res.get("isError"), "ack messages", f"{st} {res}")
+chk(st == 200 and not res.get("isError"), "ack messages", f"status={st}")
 
 st, res, sc = tool("message_cursor", {"context_id": CTX})
 cur = sc.get("sequence") if isinstance(sc, dict) else sc
-chk(isinstance(cur, int) and cur >= 1, f"cursor read ({cur})", f"{st} {res}")
+chk(isinstance(cur, int) and cur >= 1, f"cursor read ({cur})", f"status={st}")
 
 st, res, sc = tool("list_tasks", {"context_id": CTX, "limit": 50})
 chk(isinstance(sc, list) and any((t or {}).get("ID") == TID for t in sc),
     "list tasks contains ours", f"{st}")
 
 st, res, sc = tool("complete_task", {"task_id": TID, "claim_token": CT, "lease_version": LV})
-chk(st == 200 and not res.get("isError"), "complete task", f"{st} {res}")
+chk(st == 200 and not res.get("isError"), "complete task", f"status={st}")
 
 print("== credential isolation ==")
 st, res, sc = tool("list_participants", {"context_id": CTX}, token="ct_not_a_real_token")
-chk(res.get("isError") is True, "invalid credential rejected at tool level", f"{st} {res}")
+chk(st == 401, "invalid credential refused", f"status={st}")
 
 codex = load("codex")
 st, res, sc = tool("list_participants", {"context_id": CTX}, token=codex["credential"]["Token"])

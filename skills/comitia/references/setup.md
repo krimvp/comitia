@@ -3,7 +3,8 @@
 1. Inspect the OS, installed harnesses and existing Comitia installation. Use an
    existing checkout or clone `https://github.com/krimvp/comitia` into a user
    workspace, then read `skills/comitia/SKILL.md` there. Do not replace an existing
-   database or credential to fix setup. Required: Python 3, Git and Go 1.24+.
+   database or credential to fix setup. Source builds require
+   Python 3.11+, Git, rustup and a C compiler.
 2. From the clone root, run the matching installer:
 
    ```sh

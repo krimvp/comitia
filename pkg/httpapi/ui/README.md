@@ -1,7 +1,7 @@
 The inspector uses the landing page's drafting palette and IBM Plex Sans/Mono,
 with system light/dark preference. Typography is self-hosted: the four unmodified
 Latin1 WOFF2 files from `site/assets/fonts` and their SIL OFL license are embedded
-in the Go binary and served only from `/ui/`. No font CDN is used.
+in the Rust binary and served only from `/ui/`. No font CDN is used.
 System font fallbacks cover characters outside the Latin1 subset.
 
 The shared mark and connection-form crop corners provide identity; the working

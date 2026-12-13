@@ -15,7 +15,7 @@
 set -euo pipefail
 
 NAME="${1:?usage: comitia-add-harness.sh <name> [permissions] [hours]}"
-PERMS="${2:-read,write,claim,grant}"
+PERMS="${2:-read,write,claim}"
 HOURS="${3:-2160}"
 
 PUBLIC_HOST="${COMITIA_PUBLIC_HOST:?set COMITIA_PUBLIC_HOST to the public MCP hostname}"
@@ -31,7 +31,6 @@ import json, pathlib, sys
 
 name, host, port, home = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
 d = json.loads((home / "sessions" / f"{name}.json").read_text())
-tok = d["credential"]["Token"]
 sid = d["credential"]["Session"]["ID"]
 ids = dict(l.split("=", 1) for l in (home / "ids.env").read_text().splitlines() if "=" in l)
 
@@ -40,7 +39,7 @@ print(f"""
 identity        : {name}
 session id      : {sid}
 expires         : {d['credential']['Session']['ExpiresAt']}
-credential      : {tok}
+private file    : {home / "sessions" / (name + ".json")}
 context id      : {ids['COMITIA_CONTEXT_ID'].strip()}
 workspace id    : {ids['COMITIA_WORKSPACE_ID'].strip()}
 
@@ -49,12 +48,10 @@ workspace id    : {ids['COMITIA_WORKSPACE_ID'].strip()}
   Header Authorization: Bearer <credential>
 
 -- SSH / loopback path (Codex CLI, Claude Code on the VPS) --
-  export COMITIA_SERVER_URL=http://127.0.0.1:8391
-  export COMITIA_CREDENTIAL=<credential>
-  (the MCP stdio server needs COMITIA_SERVER_URL=http://127.0.0.1:8390)
+  export COMITIA_SERVER_URL=http://127.0.0.1:8390
+  Load the credential from the private file in the client wrapper.
 
 -- Local session file, for the comitia CLI --
-  --server-url https://{host}:{port}  (CLI REST is NOT exposed publicly)
   Use the loopback tunnel for CLI: see comitia-tunnel.sh
 =======================================""")
 PY

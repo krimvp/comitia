@@ -15,6 +15,9 @@ import time
 import traceback
 
 from stdio import exchange
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "migration"))
+from fixture import snapshot_v1
 
 
 def check(condition, message):
@@ -147,7 +150,7 @@ def concurrent_delivery(post, token, context_id):
 
 
 def upgrade(home, binary, target):
-    """Import a stopped Go fixture and reopen it with the original credentials."""
+    """Import a v1 fixture and reopen it with the original credentials."""
     def command(db, *args, fail=False):
         result = subprocess.run([binary, *db, "db", *args], env={"HOME": home},
                                 cwd=home, capture_output=True, timeout=30)
@@ -174,7 +177,7 @@ def upgrade(home, binary, target):
 
 
 def normalized(value):
-    # Go stores nanoseconds. Both Rust drivers retain microseconds.
+    # The legacy store uses nanoseconds. Both Rust drivers retain microseconds.
     if isinstance(value, dict):
         return {key: (item.split(".")[0] + "." + item.split(".")[1][:6].ljust(6,"0")+"Z"
                       if key.endswith("_at") and isinstance(item, str) and "." in item else item)
@@ -217,86 +220,89 @@ def pressure(binary, home, database, owner, context_id):
     print("12 writers, 1200 messages, 120 retries, revocation and restart passed")
 
 
-def scenario(binary, home, database=("--db", "fixture.db"), previous=None, stress=False):
+def scenario(binary, home, database=("--db", "fixture.db"), import_v1=False, stress=False):
     target = database
-    if previous:
-        database = ["--db", "fixture.db"]
-        binary, previous = previous, binary
-    boot = subprocess.run(
-        [binary, *database, "bootstrap", "--name", "owner"],
-        cwd=home, env={"HOME": home, "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)},
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
-    )
-    check(boot.returncode == 0, "bootstrap failed")
-    owner = json.loads(boot.stdout)["credential"]["Token"]
-    with serve(binary, home, database) as server:
-        post = server.post
-        post(None, "contexts/list", error="unauthenticated")
-        post("invalid", "contexts/list", error="unauthenticated")
-        post(owner, "bootstrap", error="not_found")
-        post(owner, "contexts/list", unknown=True, error="invalid")
-        post(None, "messages/schemas/list", error="unauthenticated")
-        post(owner, "messages/schemas/get", schema="unknown", error="not_found")
-        post(owner, "messages/schemas/list", unknown=True, error="invalid")
-        descriptors = post(owner, "messages/schemas/list")["message_schemas"]
-        contract = Path(__file__).resolve().parents[2] / "crates/comitia-service/builtins.json"
-        check(descriptors == json.loads(contract.read_text()), "built-in schema descriptor drift")
-        for descriptor in descriptors:
-            detail = post(owner, "messages/schemas/get", schema=descriptor["id"])
-            check(detail["message_schema"] == descriptor, "schema lookup mismatch")
-        workspace = post(owner, "workspaces/create", name="pilot")["workspace"]["id"]
-
-        def create(name):
-            context = {"workspace_id": workspace, "name": name}
-            return post(owner, "contexts/create", create_context=context)["context"]["id"]
-
-        one, two = create("review"), create("release")
-        admin = post(owner, "contexts/access", context_id=one)
-        check(admin["admin"] is True, "owner access")
-        assigned = post(owner, "contexts/assign", context_id=one, name="human",
-                        role="observer", ttl_seconds=600)
-        human = assigned["token"]
-        access = post(human, "contexts/access", context_id=one)
-        session = access["session_id"]
-        check(access["admin"] is False and access["can_post"] is False and
-              access["grants"] == [assigned["grant"]], "observer permissions")
-        visible = post(human, "contexts/list")["contexts"]
-        check([c["id"] for c in visible] == [one], "conversation isolation")
-        post(human, "contexts/assign", context_id=one, name="other", role="observer",
-             ttl_seconds=60, error="forbidden")
-        post(human, "messages/replay", context_id=two, error="forbidden")
-        server.cli(human, "replay", "--context-id", two, exit_code=4)
-        note = {"body": "Please pause", "dedupe_key": "pause",
-                "recipient_session_ids": [admin["session_id"]]}
-        post(human, "messages/append", context_id=one, message=note, error="forbidden")
-        seen = post(owner, "messages/append", context_id=one,
-                    message={"dedupe_key": "one", "body": "review"})["message"]
-        check(post(human, "messages/replay", context_id=one)["messages"] == [seen], "read")
-        legacy = post(human, "messages/replay", context_id=one, canonical=False)
-        check(legacy["messages"][0]["ID"] == seen["id"], "legacy response spelling")
-        post(human, "messages/ack", context_id=one, after=1)
-        check(post(owner, "messages/cursor", context_id=one)["cursor"] == 0, "cursor isolation")
-        check_mcp(server, human, one)
-
-        role = {"session_id": session, "role": "facilitator", "ttl_seconds": 300}
-        post(owner, "contexts/assign", context_id=one, **role, error="conflict")
-        assignment = post(owner, "contexts/assign", context_id=two, **role)
-        check("token" not in assignment, "existing session must keep its credential")
-        post(human, "tasks/create", context_id=two, task={"title": "denied"}, error="forbidden")
-        post(human, "messages/append", context_id=two, message={
-            **note, "agent_instance": {"id": "worker"}}, error="forbidden")
-        guidance = post(human, "messages/append", context_id=two, message=note)["message"]
-        check(guidance["session_id"] == session and guidance["body"] == note["body"] and
-              guidance["envelope"]["recipient_session_ids"] == note["recipient_session_ids"],
-              "guidance attribution and routing")
-        task = post(owner, "tasks/create", context_id=one, task={"title": "restart"})["task"]
-        claim = {"task_id": task["id"], "operation_id": "attempt", "lease_seconds": 300}
-        old = post(owner, "tasks/claim", **claim)["claim"]
-
-    if previous:
-        binary = previous
+    if import_v1:
+        fixture = snapshot_v1(Path(home) / "fixture.db")
+        owner, human, session = fixture["owner"], fixture["human"], fixture["session"]
+        one, two, workspace = fixture["one"], fixture["two"], fixture["workspace"]
+        note, assignment = fixture["note"], fixture["assignment"]
+        claim, old = fixture["claim"], fixture["old"]
+        task = old["task"]
+        guidance = normalized(fixture["guidance"])
         database = upgrade(home, binary, target)
-        guidance = normalized(guidance)
+    else:
+        boot = subprocess.run(
+            [binary, *database, "bootstrap", "--name", "owner"],
+            cwd=home, env={"HOME": home, "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+        check(boot.returncode == 0, "bootstrap failed")
+        owner = json.loads(boot.stdout)["credential"]["Token"]
+        with serve(binary, home, database) as server:
+            post = server.post
+            post(None, "contexts/list", error="unauthenticated")
+            post("invalid", "contexts/list", error="unauthenticated")
+            post(owner, "bootstrap", error="not_found")
+            post(owner, "contexts/list", unknown=True, error="invalid")
+            post(None, "messages/schemas/list", error="unauthenticated")
+            post(owner, "messages/schemas/get", schema="unknown", error="not_found")
+            post(owner, "messages/schemas/list", unknown=True, error="invalid")
+            descriptors = post(owner, "messages/schemas/list")["message_schemas"]
+            contract = Path(__file__).resolve().parents[2] / "crates/comitia-service/builtins.json"
+            check(descriptors == json.loads(contract.read_text()), "built-in schema descriptor drift")
+            for descriptor in descriptors:
+                detail = post(owner, "messages/schemas/get", schema=descriptor["id"])
+                check(detail["message_schema"] == descriptor, "schema lookup mismatch")
+            workspace = post(owner, "workspaces/create", name="pilot")["workspace"]["id"]
+
+            def create(name):
+                context = {"workspace_id": workspace, "name": name}
+                return post(owner, "contexts/create", create_context=context)["context"]["id"]
+
+            one, two = create("review"), create("release")
+            admin = post(owner, "contexts/access", context_id=one)
+            check(admin["admin"] is True, "owner access")
+            assigned = post(owner, "contexts/assign", context_id=one, name="human",
+                            role="observer", ttl_seconds=600)
+            human = assigned["token"]
+            access = post(human, "contexts/access", context_id=one)
+            session = access["session_id"]
+            check(access["admin"] is False and access["can_post"] is False and
+                  access["grants"] == [assigned["grant"]], "observer permissions")
+            visible = post(human, "contexts/list")["contexts"]
+            check([c["id"] for c in visible] == [one], "conversation isolation")
+            post(human, "contexts/assign", context_id=one, name="other", role="observer",
+                 ttl_seconds=60, error="forbidden")
+            post(human, "messages/replay", context_id=two, error="forbidden")
+            server.cli(human, "replay", "--context-id", two, exit_code=4)
+            note = {"body": "Please pause", "dedupe_key": "pause",
+                    "recipient_session_ids": [admin["session_id"]]}
+            post(human, "messages/append", context_id=one, message=note, error="forbidden")
+            seen = post(owner, "messages/append", context_id=one,
+                        message={"dedupe_key": "one", "body": "review"})["message"]
+            check(post(human, "messages/replay", context_id=one)["messages"] == [seen], "read")
+            legacy = post(human, "messages/replay", context_id=one, canonical=False)
+            check(legacy["messages"][0]["ID"] == seen["id"], "legacy response spelling")
+            post(human, "messages/ack", context_id=one, after=1)
+            check(post(owner, "messages/cursor", context_id=one)["cursor"] == 0, "cursor isolation")
+            check_mcp(server, human, one)
+
+            role = {"session_id": session, "role": "facilitator", "ttl_seconds": 300}
+            post(owner, "contexts/assign", context_id=one, **role, error="conflict")
+            assignment = post(owner, "contexts/assign", context_id=two, **role)
+            check("token" not in assignment, "existing session must keep its credential")
+            post(human, "tasks/create", context_id=two, task={"title": "denied"}, error="forbidden")
+            post(human, "messages/append", context_id=two, message={
+                **note, "agent_instance": {"id": "worker"}}, error="forbidden")
+            guidance = post(human, "messages/append", context_id=two, message=note)["message"]
+            check(guidance["session_id"] == session and guidance["body"] == note["body"] and
+                  guidance["envelope"]["recipient_session_ids"] == note["recipient_session_ids"],
+                  "guidance attribution and routing")
+            task = post(owner, "tasks/create", context_id=one, task={"title": "restart"})["task"]
+            claim = {"task_id": task["id"], "operation_id": "attempt", "lease_seconds": 300}
+            old = post(owner, "tasks/claim", **claim)["claim"]
+
 
     with serve(binary, home, database) as server:
         post = server.post
@@ -338,15 +344,14 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--postgres-url-file", type=Path,
                         help="private URL file for an empty disposable PostgreSQL test DB")
-    parser.add_argument("--upgrade-from", type=Path, help="populate with Go and resume using Rust")
+    parser.add_argument("--import-v1", action="store_true", help="resume a legacy SQLite fixture")
     parser.add_argument("--stress", action="store_true", help="exercise 12 simultaneous sessions")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="comitia-contract-") as home:
             database = (["--postgres-url-file", args.postgres_url_file.resolve(), "--production", "true"]
-                        if args.postgres_url_file else ["--db", "native.db" if args.upgrade_from else "fixture.db"])
-            previous = args.upgrade_from.resolve(strict=True) if args.upgrade_from else None
-            scenario(args.binary.resolve(strict=True), home, database, previous, args.stress)
+                        if args.postgres_url_file else ["--db", "native.db" if args.import_v1 else "fixture.db"])
+            scenario(args.binary.resolve(strict=True), home, database, args.import_v1, args.stress)
     except Exception as exc:
         # Never print a server-supplied value, diagnostic, response or traceback.
         reason = str(exc) if isinstance(exc, AssertionError) else type(exc).__name__

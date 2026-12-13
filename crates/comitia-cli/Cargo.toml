@@ -3,8 +3,11 @@ name = "comitia-cli"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "comitia"
 
 [dependencies]
+serde.workspace = true
+chrono.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 comitia-service = { path = "../comitia-service" }
@@ -22,3 +25,7 @@ tempfile.workspace = true
 [[bin]]
 name = "comitia-rs"
 path = "src/main.rs"
+
+[[bin]]
+name = "comitia"
+path = "src/bin/comitia.rs"

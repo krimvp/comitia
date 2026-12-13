@@ -8,7 +8,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-mod messages;
+pub(crate) mod messages;
 mod tasks;
 
 const READ: i64 = 1;

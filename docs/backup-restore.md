@@ -31,10 +31,8 @@ The saved binary must run on the restore host's OS/architecture; the SQLite
 snapshot itself is portable.
 
 The script takes the existing installation flock, excluding installer repair,
-credential rotation and harness registration. Normal daemon writes can continue:
-Python's SQLite online backup API includes committed WAL content in one
-consistent database. A copy of a live main file can omit those commits; copying
-DB/WAL/SHM separately does not form a consistent snapshot. The lock does not
+credential rotation and harness registration. Normal daemon writes can continue. The installed binary creates a verified SQLite snapshot with `db backup`,
+including committed WAL content. Never copy a live main file alone. The lock does not
 exclude manual config editors or external API administrators. Avoid those changes
 while taking a snapshot, and retain a separate log of later revocations,
 rotations, worker receipts and external effects.
@@ -53,7 +51,7 @@ unusable, supply `--owner-credential /private/matching-admin.json`, as with
 credential rotation. The supplied credential must authenticate against this
 database and belong to an admin principal; a readable delegate is insufficient.
 The script verifies authoritative expiry/revocation and checks saved delegate
-grants through #51's installer validation. Unusable delegates are listed in
+grants through installer validation. Unusable delegates are listed in
 `checks.unusable_credentials` for replacement; they do not prevent backing up
 an otherwise recoverable installation. Restoring hashes cannot reconstruct
 lost bearer tokens, and restoring an old snapshot cannot extend credential
@@ -153,8 +151,7 @@ suite demonstrates WAL preservation, auth/cursor/task restoration, and the
 renewed-receipt/revocation/ack rollback hazard entirely in temporary directories:
 
 ```sh
-GOTOOLCHAIN=go1.24.13 GOFLAGS=-buildvcs=false \
-  python3 -m unittest scripts/test_comitia_backup.py
+python3 -m unittest scripts/test_comitia_backup.py
 ```
 
 ## Supported rollback floor
@@ -163,13 +160,9 @@ Use the exact saved binary for the initial drill. Its checksum and
 `manifest.json` build identity are the snapshot's supported rollback floor.
 A binary older than the snapshot's policy is unsupported even if it opens the
 schema: older versions can ignore later authorization or archive restrictions.
-Binaries stamp the database's SQLite schema version (`PRAGMA user_version`,
-starting at 1) and refuse to open or write a newer one, naming both versions.
-Binaries from before version 1 lack this check.
-This tool deliberately offers no alternate-binary flag. An exact-version
-restore establishes snapshot behavior, not permission to reintroduce a known
-security defect. Apply required security fixes and repeat the isolated drill
-with the current supported release before production use. Upgrading a clone
-is a separate migration/policy validation; never test a downgrade on the only
-recovery copy. Unknown build identity requires operator provenance verification;
-the exact binary hash still identifies the bytes used by the drill.
+Format 2 records the verified binary and migration level. Use `db restore`
+and `db verify` through the matching drill. Format 1 bundles require the
+original tools offline. Never overwrite the only recovery copy. Rehearse
+upgrades on a separate restored database. For other installations see
+[native SQLite snapshots](../crates/comitia-cli/README.md#migrate-and-recover)
+and [PostgreSQL recovery](../crates/comitia-postgres/RECOVERY.md).

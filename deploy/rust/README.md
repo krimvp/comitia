@@ -1,6 +1,6 @@
 # Rust deployment rehearsal
 
-This is an alpha deployment for a dedicated test database. Keep the Go deployment separate until the [cutover criteria](../../docs/rust-migration.md) pass. Use a same-host reverse proxy for HTTPS. The daemon binds only to loopback. Restrict access to the proxy, protect its logs, and keep bearer tokens out of URLs and process arguments.
+This is an alpha deployment for a dedicated test database. Keep any previous deployment separate until the [cutover criteria](../../docs/rust-migration.md) pass. Use a same-host reverse proxy for HTTPS. The daemon binds only to loopback. Restrict access to the proxy, protect its logs, and keep bearer tokens out of URLs and process arguments.
 
 ## Exercise locally
 
@@ -35,7 +35,7 @@ Transfer the bundle's four files to the deployment machine. Provision the public
 
 ```sh
 root=$(mktemp -d)
-version=0.1.0-alpha.4
+version=0.1.0-alpha.5
 key=/etc/comitia/release-public.pem
 python3 deploy/rust/release.py --root "$root" --version "$version" stage \
   --bundle /incoming/bundle --trusted-key "$key"

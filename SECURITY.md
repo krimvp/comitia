@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Comitia has no tagged releases. Only the `main` branch is supported; fixes land
+Only the `main` branch is supported. Security fixes land
 there and are not backported.
 
 ## Reporting a vulnerability

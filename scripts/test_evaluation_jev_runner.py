@@ -44,7 +44,7 @@ SPEC = {
             {"name": "review", "points": 2},
         ],
         "artifacts_by_mode": {
-            "single-agent": "Added TestRegression; go test ok.",
+            "single-agent": "Added TestRegression; cargo test ok.",
             "multi-agent": {"path": "artifacts/multi.txt"},
         },
     }],
@@ -131,7 +131,7 @@ class JevRunnerTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
         body = json.loads(request.data)
         self.assertEqual(body["model"], "jev-latest")
-        self.assertEqual(body["state"], {"task": SPEC["cases"][0]["task"], "artifact": "Added TestRegression; go test ok."})
+        self.assertEqual(body["state"], {"task": SPEC["cases"][0]["task"], "artifact": "Added TestRegression; cargo test ok."})
         self.assertEqual(set(body["questions"]), {"tests", "review"})
         self.assertEqual(body["questions"]["tests"]["instructions"], "A regression test was added and passes.")
         self.assertEqual(body["questions"]["review"]["type"], "noul")

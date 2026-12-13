@@ -109,7 +109,7 @@ def cluster(directory, bindir):
         docker("rm", "-f", container)
 
 
-def exercise(directory, binary, previous, go, container, port, sql):
+def exercise(directory, binary, previous, container, port, sql):
     passwords = {role: secrets.token_hex(32) for role in ("migrator", "reader")}
     for role, password in passwords.items():
         sql(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
@@ -198,7 +198,7 @@ def exercise(directory, binary, previous, go, container, port, sql):
     }
     command("verify", fail=True)
 
-    # Preserve the Go facilitator mask without permitting guidance by itself.
+    # Preserve the v1 facilitator mask without permitting guidance by itself.
     sql("""
         INSERT INTO comitia.principals VALUES ('p', 'user', false, now());
         INSERT INTO comitia.sessions VALUES
@@ -258,12 +258,10 @@ def exercise(directory, binary, previous, go, container, port, sql):
     assert recover("migrator") == 6
     assert sql("SELECT count(*) FROM comitia.audit_events WHERE operation='recover-admin'") == "1"
 
-    if go:
-        sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
-        subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
-                        "--postgres-url-file", secret, "--upgrade-from", go],
-                       check=True, timeout=120)
-
+    sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
+    subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
+                    "--postgres-url-file", secret, "--import-v1"],
+                   check=True, timeout=120)
     def rejected():
         for action in ("status", "verify", "migrate"):
             command(action, fail=True)
@@ -290,7 +288,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, help="trusted comitia-rs alpha.1 binary")
     parser.add_argument("--pg-bin", type=Path, help="directory with initdb, pg_ctl and psql")
-    parser.add_argument("--go", type=Path, help="Go binary for cross-engine import and resume")
     args = parser.parse_args()
     subprocess.run(["cargo", "build", "--locked", "-p", "comitia-cli"], check=True)
     metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])
@@ -298,7 +295,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         with cluster(directory, args.pg_bin) as connection:
-            exercise(directory, binary, args.previous, args.go, *connection)
+            exercise(directory, binary, args.previous, *connection)
     print("PostgreSQL migration checks passed")
 
 

@@ -9,7 +9,7 @@ import http.client, json, pathlib
 
 TOKEN = json.loads(
     pathlib.Path("/root/.comitia/sessions/hermes.json").read_text())["credential"]["Token"]
-URL_HOST, URL_PORT = "127.0.0.1", 8391
+URL_HOST, URL_PORT = "127.0.0.1", 8390
 
 
 def raw(body, headers=None):

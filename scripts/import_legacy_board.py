@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
-import tempfile
 
 ROOT = Path.home() / 'Library/Application Support/Comitia'
 
@@ -40,8 +39,9 @@ def main():
     owner = json.loads((ROOT / 'credentials/owner.json').read_text())['credential']['Token']
     env = {k: v for k, v in os.environ.items() if not k.startswith('COMITIA_')}
     env['COMITIA_SERVER_URL'] = config['server_url']
-    def run(*args, token=owner):
-        result = subprocess.run([str(ROOT / 'bin/comitia'), *args], env={**env, 'COMITIA_CREDENTIAL': token}, capture_output=True, text=True)
+    def run(*args, token=owner, body=None):
+        result = subprocess.run([str(ROOT / 'bin/comitia'), *args], env={**env, 'COMITIA_CREDENTIAL': token},
+                                input=json.dumps(body) if body is not None else None, capture_output=True, text=True)
         if result.returncode:
             raise RuntimeError(result.stderr.strip())
         return json.loads(result.stdout)
@@ -87,11 +87,12 @@ def main():
         body = f"Imported {entry['type']} · {entry['created_at']} · {entry['thread'] or 'workspace'}\n\n{entry['body']}"
         metadata = {k: v for k, v in entry.items() if k != 'body'}
         body += '\n\nImport details\n```json\n' + json.dumps(metadata, indent=2) + '\n```'
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', dir=directory) as file:
-            json.dump(envelope, file)
-            file.flush()
-            message = run('send', '--context-id', context, '--dedupe-key', source_key+':'+entry['id'], '--body', body, '--envelope-file', file.name, token=agent['Token'])
-        state['messages'][key] = {'id': message['ID'], 'digest': digest}
+        # The canonical call reads the entire envelope and body from stdin.
+        # Neither the source message nor its metadata appears in process lists.
+        result = run('call', 'messages/append', token=agent['Token'], body={
+            'context_id': context, 'message': {'dedupe_key': source_key+':'+entry['id'],
+                                               'body': body, 'envelope': envelope}})
+        state['messages'][key] = {'id': result['message']['id'], 'digest': digest}
         save()
         imported += 1
     print(json.dumps({'imported': imported, 'total': len(state['messages']), 'contexts': state['contexts'], 'archive': str(directory)}))

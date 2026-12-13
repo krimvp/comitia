@@ -9,13 +9,11 @@ Contents: [instance mode](#discover-and-choose-one-instance-mode),
 
 Use the assigned context/session or managed defaults.
 Call `server_info` first: optional fields need both the server feature and the
-running MCP tool schema. Instructions may precede restart;
-`client_stale: true` means this MCP client is older or differs, so follow
-`client_hint` and ask for the session to be restarted.
+running MCP tool schema. Restart the bridge after changing versions.
 Choose a distinct stable instance ID (1–64 ASCII letters, digits, `.`,
 `_`, `-`); use a new cursor for each consumer, viewer or watcher.
 
-- **Default:** When `server_info` lists `default_agent_instance` and the launcher
+- **Default:** When `server_info` lists `agent_instances` and the launcher
   sets `COMITIA_AGENT_INSTANCE` (optionally `COMITIA_AGENT_INSTANCE_LABEL`) in the
   Comitia process environment, omit per-call instance fields. Send
   dedupe and cursor/ack scope default to the instance; natural keys work.
@@ -45,13 +43,10 @@ process state before resuming or replacing work.
 
 ## Send, read, wait, handle, acknowledge
 
-Unknown schema errors point to discovery; unknown fields list accepted keys.
-Replies, `task_id` and routed sends need read (inherited counts); a forbidden
-reference names the field without revealing whether the target exists.
+Discover message contracts before sending. Use a readable context for replies and routed notes.
 
 1. Send each message with a unique stable `dedupe_key` (at most 256
-   bytes); a retry repeats the same body, envelope and instance. A `conflict`
-   names the existing message ID and sequence: read it, do not suffix the key. Discover payloads with
+   bytes); a retry repeats the same body, envelope and instance. On `conflict`, inspect history before retrying. Discover payloads with
    `list_message_schemas`/`get_message_schema`; do not invent envelope fields.
    For a routed note, send a nonempty body with top-level
    `recipient_session_ids:[SESSION]` and `recipient_instances:[INSTANCE]`; no
@@ -69,12 +64,9 @@ reference names the field without revealing whether the target exists.
    as a Monitor-style background command: one line per message, acking only
    WATCHER's cursor (`--no-ack`: none). Then replay and handle on your instance.
    Without wait support, poll replay only during active collaboration.
-4. With `replay_filters`, fixed filters can narrow reads. `for_instance` alone
-   may match another session; add `strict_recipients:true` when supported or
-   check both lists locally. MCP text is a short summary: read
-   `structuredContent`, or pass `compact:false` where the schema allows.
+4. Use fixed filters to narrow reads. `for_instance` alone may match another session. Add `strict_recipients:true` or check both lists locally. Read `structuredContent.result`.
    Default reads skip renewed task events; select `schema:"comitia.task-event.v1"`
-   to include them. Compact text always gives `next_after`. With `page:true`,
+   to include them. With `page:true`,
    continue from `scanned_through`/`next_after` until caught up;
    these describe scan progress, not completed work.
 5. Handle messages in sequence, then `ack_messages` on the same instance
@@ -95,11 +87,11 @@ returns `Token` and `Task.LeaseVersion`; keep both privately. Renew before expir
 with `renew_task(task_id,claim_token,lease_version,lease_seconds)`, replacing both
 values from its response. Complete using the latest token/version; release via
 `release_task` when handing back ownership. Leases default to 300 seconds;
-`open_ended:true` never expires, so supervise it.
+`open_ended:true` lasts at most until session expiry, so supervise it.
 
 Task get/list/page mark recoverable leases with `lease_expired:true`; stored
 status stays unchanged. Use `list_tasks(claimable:true)` for pending or expired
-work, or `mine:true` for your live leases (configured instance when available).
+work, or `mine:true` for your live leases (filter `owner_instance` explicitly).
 `owner_session` / `owner_instance` select live holders; keep filters fixed while
 paging. See [task discovery](https://github.com/krimvp/comitia/blob/main/docs/task-validation.md).
 

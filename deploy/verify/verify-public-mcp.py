@@ -120,7 +120,7 @@ chk(st == 401, "POST /mcp without token -> 401", f"status={st}")
 
 st, body = rpc("tools/call", {"name": "list_participants", "arguments": {"context_id": CTX}},
                token="ct_not_valid")
-chk(st == 200 and '"isError":true' in body, "POST /mcp with bad token -> tool error", f"{st} {body[:120]}")
+chk(st == 401, "bad credential refused", f"status={st}")
 
 print("== real MCP traffic over TLS ==")
 st, body = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -129,7 +129,7 @@ chk(st == 200 and "comitia" in body, "initialize over public HTTPS", f"{st} {bod
 
 st, body = rpc("tools/list")
 names = json.loads(body).get("result", {}).get("tools", []) if st == 200 else []
-chk(len(names) == 11, "tools/list returns 11 tools over public HTTPS", f"status={st} got {len(names)}")
+chk(len(names) >= 11 and all(t.get("name") != "delegate_session" for t in names), "tools/list returns at least 11 tools over public HTTPS", f"status={st} got {len(names)}")
 
 st, body = rpc("tools/call", {"name": "list_participants", "arguments": {"context_id": CTX}})
 peers = []

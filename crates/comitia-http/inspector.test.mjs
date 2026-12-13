@@ -1,4 +1,4 @@
-// Run from the repository root after cargo build and the Go inspector's browser setup.
+// Run from the repository root after cargo build and the inspector's browser setup.
 // No operator state, credentials or logs are used.
 import test from 'node:test';
 import {randomBytes} from 'node:crypto';
