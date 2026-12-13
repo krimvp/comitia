@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -60,7 +60,8 @@ func TestServeStartupLog(t *testing.T) {
 
 func TestServeRequestLogsAllowlistedMetadata(t *testing.T) {
 	output := captureDaemonLog(t)
-	handler := serveLoggingHandler(httpapi.NewHandler(nil))
+	logger := slog.New(slog.NewJSONHandler(output, nil))
+	handler := observeHTTP(httpapi.NewHandler(nil), "serve", logger, nil)
 	for _, tc := range []struct {
 		method, path, route, loggedMethod string
 		status                            int
@@ -81,20 +82,24 @@ func TestServeRequestLogsAllowlistedMetadata(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		line := output.String()
-		for _, want := range []string{"method=" + tc.loggedMethod, "route=" + tc.route, "duration_ms=", "request_id=" + rec.Header().Get("X-Request-ID")} {
-			if !strings.Contains(line, want) {
-				t.Errorf("missing %q in %s", want, line)
-			}
+		var event struct {
+			Method, Route string
+			Status        int
+			Duration      *int64 `json:"duration_ms"`
+			ID            string `json:"request_id"`
 		}
-		if rec.Code != tc.status || !strings.Contains(line, "status="+strconv.Itoa(tc.status)) || strings.Count(line, "\n") != 1 || strings.Contains(line, "secret") || strings.Contains(line, "claim_token") || strings.Contains(line, "Bearer") {
+		if err := json.Unmarshal([]byte(line), &event); err != nil || event.Method != tc.loggedMethod || event.Route != tc.route || event.ID == "" || event.ID != rec.Header().Get("X-Request-ID") || event.Duration == nil {
+			t.Errorf("unexpected request log %s", line)
+		}
+		if rec.Code != tc.status || event.Status != tc.status || strings.Count(line, "\n") != 1 || strings.Contains(line, "secret") || strings.Contains(line, "claim_token") || strings.Contains(line, "Bearer") {
 			t.Fatalf("response=%d log=%s", rec.Code, line)
 		}
 	}
 	// A successful request also records the implicit 200 response.
 	output.Reset()
-	handler = serveLoggingHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("response-secret")) }))
+	handler = observeHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("response-secret")) }), "serve", logger, nil)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/storage_status", nil))
-	if !strings.Contains(output.String(), "status=200") || strings.Contains(output.String(), "secret") {
+	if !strings.Contains(output.String(), `"status":200`) || strings.Contains(output.String(), "secret") {
 		t.Fatal(output.String())
 	}
 }

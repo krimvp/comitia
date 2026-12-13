@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/krimvp/comitia/internal/httpserve"
 	"github.com/krimvp/comitia/pkg/comitia"
 )
 
@@ -56,6 +57,7 @@ func (h *handler) messageRoutes() map[string]endpoint {
 				return messageResult{}, comitia.Invalidf("message required")
 			}
 			v, err := h.api.AppendMessage(ctx, token, q.ContextID, comitia.MessageInput(*q.Message))
+			httpserve.RecordChange(ctx, v.SessionID, "", "", v.ContextID)
 			return messageResult{ptr(messageDTO(v))}, err
 		}),
 		"messages/replay": typedEndpoint(func(ctx context.Context, token string, q replayRequest) (readMessagesResult, error) {

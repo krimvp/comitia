@@ -156,6 +156,7 @@ func FailureClass(err error) string {
 }
 
 var operationNames = map[string]string{
+	"contexts/access": "context_access", "contexts/assign": "assign_role",
 	"messages/schemas/list": "list_message_schemas", "messages/schemas/get": "get_message_schema",
 	"messages/query-support": "message_query_support", "messages/get": "get_message",
 	"messages/append": "send_message", "messages/replay": "replay_messages", "messages/wait": "wait_messages", "messages/ack": "ack_messages", "messages/cursor": "message_cursor", "participants/list": "list_participants",

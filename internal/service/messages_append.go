@@ -47,7 +47,16 @@ func (s *Service) AppendMessage(ctx context.Context, raw, cid string, in model.M
 		references = &copy
 	}
 	e := s.store.Update(ctx, func(w model.WriteStore) error {
-		a, _, e := s.require(w, raw, cid, model.PermissionWrite)
+		a, e := s.auth(w, raw)
+		if e != nil {
+			return e
+		}
+		_, _, e = s.requireAuthenticated(w, a, cid, model.PermissionWrite)
+		// Guidance is a plain broadcast or session-directed note only. No
+		// structured events, claimed instance identity or task provenance.
+		if errors.Is(e, model.ErrForbidden) && in.Envelope == nil && in.TaskFence == nil && in.AgentInstance == nil && len(in.RecipientInstances) == 0 {
+			_, _, e = s.requireAuthenticated(w, a, cid, model.PermissionGuidance)
+		}
 		if e != nil {
 			return e
 		}

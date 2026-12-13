@@ -29,9 +29,10 @@ control from the displayed page, Return or Escape reveals and focuses the
 currently inspected message's details trigger instead. Resizing to a desktop
 layout returns the same details to the side panel. Losing access closes the dialog and clears data.
 
-Credentials are kept in the tab's session storage so refreshing reconnects
-automatically. Disconnecting or losing authorization clears the saved credential;
-it is never placed in URLs or local storage. Serve remote deployments behind HTTPS.
+**Manage access** lets administrators assign observer and facilitator sessions.
+**Send guidance** lets facilitators and writers post messages.
+See [role limits and revocation](shared-server.md#managing-access-in-the-inspector).
+Credentials stay in memory. Refresh, disconnect or authorization loss clears them. Serve remote deployments behind HTTPS.
 The shell is public; all conversation data uses the authenticated API. Expired or
 revoked read access clears the inspector's loaded data on the next failed request.
 
@@ -134,7 +135,7 @@ preservation, changed metadata/replies, mobile/tablet modal focus and return,
 5,000-message window navigation, safe payload previews, pinned lanes, Follow latest,
 and computed presence/diagram text contrast and size.
 The browser suite serves the embedded assets when `COMITIA_BINARY` is supplied;
-its read-only API fixtures are deterministic.
+it exercises roles against a real temporary database.
 
 To run the browser suite locally:
 
@@ -154,9 +155,8 @@ the tests.
 
 ## Implementation boundaries
 
-The read-only adapter serves embedded HTML/CSS/JavaScript and authenticated JSON.
-Requests reject redirects and omit ambient cookies; no owner token is shared with
-browsers. Text is rendered as text nodes, never HTML. Reference links open only
+The HTTP adapter serves embedded HTML/CSS/JavaScript and authenticated JSON.
+Requests reject redirects and omit ambient cookies; the server never injects an owner credential. Text is rendered as text nodes, never HTML. Reference links open only
 on user interaction. Unknown schemas remain raw JSON without executing content.
 Context changes abort in-flight requests; generation checks reject stale responses.
 

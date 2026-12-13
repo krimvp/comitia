@@ -801,3 +801,19 @@ func TestClientProtocolSchemasUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationRolesRequireCurrentServer(t *testing.T) {
+	server := httptest.NewServer(legacy.NewHandler(nil))
+	defer server.Close()
+	client, err := httpapi.NewClientWithInstanceDefaults(server.URL, server.Client(), comitia.InstanceDefaults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err = client.ContextAccess(ctx, "credential", "conversation", ""); !errors.Is(err, httpapi.ErrAccessUnsupported) {
+		t.Fatal(err)
+	}
+	if _, err = client.AssignRole(ctx, "credential", comitia.RoleInput{ContextID: "conversation", Name: "test", Role: "observer", TTLSeconds: 3600}); !errors.Is(err, httpapi.ErrAccessUnsupported) {
+		t.Fatal(err)
+	}
+}

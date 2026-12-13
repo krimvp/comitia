@@ -23,7 +23,7 @@ WORD_BASELINE = {
     'docs/README.md': 432,
     'docs/RUNBOOK.md': 17,
     'docs/USING-COMITIA.md': 1338,
-    'docs/agent-world.md': 77,
+    'docs/shared-server.md': 950,
     # Layered packages, their import table and guard tests (was 1565).
     'docs/architecture.md': 1836,
     'docs/code-map.md': 716,

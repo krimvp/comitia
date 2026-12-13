@@ -6,6 +6,7 @@ package main
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -28,7 +29,11 @@ var openStore = func(path string) (comitia.Store, error) {
 
 func open(cfg config) (comitia.API, func(), error) {
 	if cfg.serverURL != "" {
-		if u, e := url.Parse(cfg.serverURL); e == nil && strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/v1") {
+		u, e := url.Parse(cfg.serverURL)
+		if e == nil && u.Scheme == "http" && !loopback(u.Hostname()) && os.Getenv("COMITIA_ALLOW_INSECURE_HTTP") != "true" {
+			return nil, func() {}, comitia.Invalidf("remote credentials require HTTPS; use COMITIA_ALLOW_INSECURE_HTTP=true only on a protected network")
+		}
+		if e == nil && strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/v1") {
 			return nil, func() {}, comitia.Invalidf("server URL must be the base URL without /v1 (for example http://127.0.0.1:8080)")
 		}
 		c, e := httpapi.NewClientWithInstanceDefaults(cfg.serverURL, &http.Client{Timeout: remoteTimeout}, cfg.instances)

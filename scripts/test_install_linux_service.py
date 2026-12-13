@@ -381,7 +381,7 @@ class MacOSInstallerTest(Base):
                 launchd.append(command)
                 return subprocess.CompletedProcess(command, 0, '', '')
             return real(command, *args, **kwargs)
-        argv = ['install_macos_service.py', '--binary', str(self.fake), '--with-viewer']
+        argv = ['install_macos_service.py', '--binary', str(self.fake)]
         with mock.patch.object(sys, 'platform', 'darwin'), mock.patch.object(sys, 'argv', argv), \
                 mock.patch.object(subprocess, 'run', run), mock.patch.object(Path, 'home', lambda: self.home), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -389,19 +389,8 @@ class MacOSInstallerTest(Base):
         root = self.home/'Library/Application Support/Comitia'
         self.assertEqual(json.loads((root/'local-context.json').read_text()),
                          {'workspace_id': 'w1', 'context_id': 'c1', 'server_url': 'http://127.0.0.1:8080'})
-        self.assertEqual(local.token(root/'credentials/viewer.json'), 'tok-World viewer')
-        import plistlib
-        viewer_config = plistlib.loads((self.home/'Library/LaunchAgents/com.comitia.viewer.plist').read_bytes())
-        arguments = viewer_config['ProgramArguments']
-        self.assertEqual(arguments[arguments.index('--credential-file') + 1], str(root/'credentials/viewer.json'))
-        self.assertNotIn(str(root/'credentials/owner.json'), arguments)
-        self.assertEqual(mode(root/'credentials/viewer-launch-key'), 0o600)
-        self.assertTrue((self.home/'.local/bin/comitia-viewer').is_symlink())
-        # The snapshot layout is what the launchd job and comitia-viewer run; source tests stay behind.
-        installed = {p.relative_to(root/'viewer').as_posix() for p in (root/'viewer').rglob('*')}
-        self.assertLessEqual({'serve.py', 'launch.py', 'private_files.py', 'index.html', 'viewer-session.mjs', 'vendor/three.module.js'}, installed)
-        self.assertFalse({p for p in installed if p.endswith('.test.mjs')})
-        self.assertIn(str(root/'viewer/launch.py'), (root/'bin/comitia-viewer').read_text())
+        self.assertFalse((root/'credentials/viewer.json').exists())
+        self.assertFalse((self.home/'Library/LaunchAgents/com.comitia.viewer.plist').exists())
         self.assertTrue((self.home/'.agents/skills/comitia/SKILL.md').exists())
         self.assertTrue((self.home/'.claude/skills/comitia/SKILL.md').exists())
 

@@ -40,10 +40,11 @@ func runServeDaemon(ctx context.Context, cfg config, api comitia.API, out *json.
 	if cfg.serverURL != "" {
 		return comitia.Invalidf("serve requires embedded SQLite")
 	}
-	handler := httpapi.NewHandler(api)
-	if logRequests {
-		handler = serveLoggingHandler(handler)
+	handler, shutdown, err := httpHandler(ctx, httpapi.NewHandler(api), "serve", logRequests)
+	if err != nil {
+		return err
 	}
+	defer shutdown()
 	ctx, stop := serveSignals(ctx, cmd)
 	defer stop()
 	return serveHTTP(ctx, listen, cfg.db, handler, endWaits(api))
@@ -56,6 +57,9 @@ func serveFlags(args []string) (string, int, int, bool, error) {
 	depth := fs.Int("max-context-depth", 3, "maximum child nesting depth (top-level is 0)")
 	count := fs.Int("max-child-contexts-per-grant", 20, "maximum children created by each grant (including archived children)")
 	if err := parseFlags(fs, args); err != nil {
+		return "", 0, 0, false, err
+	}
+	if err := checkListen(*listen); err != nil {
 		return "", 0, 0, false, err
 	}
 	if *depth < 1 || *count < 1 {

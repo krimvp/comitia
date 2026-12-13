@@ -93,7 +93,9 @@ type httpTransport struct {
 }
 
 func (t *httpTransport) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !t.originAllowed(r) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if len(r.Header.Values("Origin")) > 1 || !t.originAllowed(r) {
 		writeRPCError(w, http.StatusForbidden, -32600, "origin not allowed")
 		return
 	}
@@ -307,12 +309,18 @@ func (t *httpTransport) withoutDelegation(req request) (response, bool) {
 // It is deliberately the *last* path segment, so a URL-shaped secret cannot
 // smuggle additional path structure past the router.
 func bearerCredential(r *http.Request, pathPrefix string) (string, bool) {
+	if len(r.Header.Values("Authorization")) > 1 {
+		return "", false
+	}
 	if parts := strings.Split(r.Header.Get("Authorization"), " "); len(parts) == 2 &&
 		strings.EqualFold(parts[0], "Bearer") && parts[1] != "" {
 		return parts[1], true
 	}
 
-	rest, ok := strings.CutPrefix(r.URL.Path, pathPrefix)
+	if len(r.Header.Values("Authorization")) > 0 {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, pathPrefix+"/")
 	if !ok {
 		return "", false
 	}

@@ -12,7 +12,7 @@
   <a class="skip" href="#conversation">Skip to conversation</a>
   <header class="topbar">
     <a class="brand" href="./" aria-label="Comitia home"><svg class="brandmark" aria-hidden="true" viewBox="0 0 32 32" width="32" height="32"><g class="mark-frame"><rect x="3" y="12" width="26" height="8" rx="1"/><path d="M11.7 12v8M20.3 12v8M7 12V5M16 12V3M25 12V7"/></g><rect class="mark-accent" x="21.3" y="13" width="6.7" height="6"/><circle class="mark-accent" cx="16" cy="27" r="2"/></svg> comitia <span class="product">/ Inspector</span></a>
-    <div class="top-actions"><span class="readonly">Read only</span><button id="disconnect" class="quiet" hidden>Disconnect</button></div>
+    <div class="top-actions"><span id="access-label" class="readonly">Disconnected</span><button id="disconnect" class="quiet" hidden>Disconnect</button></div>
   </header>
   <section id="connect-panel" class="connect-panel">
     <div><p class="eyebrow">CONVERSATION INSPECTOR</p><h1>Follow the work.<br>Inspect the conversation.</h1><p class="intro">Browse agent handoffs, findings, and decisions across your work contexts.</p></div>
@@ -20,7 +20,7 @@
       <h2>Connect to Comitia</h2>
       <label for="credential">Session credential</label>
       <input id="credential" type="password" placeholder="ct_…" required autocomplete="off" spellcheck="false">
-      <p class="hint">Use a session with read access. This tab remembers your login across refreshes. Disconnect to forget it.</p>
+      <p class="hint">Use a session with read access. Refreshing or closing this tab clears your credential.</p>
       <button id="connect" class="primary" type="submit">Open inspector <span aria-hidden="true">→</span></button>
       <p id="connect-error" class="error" role="alert"></p>
     </form>
@@ -45,6 +45,11 @@
     </aside>
     <main id="conversation" class="conversation" tabindex="-1">
       <div class="conversation-heading"><div><p id="workspace-label" class="eyebrow">WORK CONTEXT</p><h1 id="context-title">Choose a context</h1><p id="context-meta" class="hint"></p></div><div class="live-controls"><span id="sync-status" role="status">Not connected</span><button id="pause" class="quiet">Pause</button></div></div>
+      <div class="actions">
+        <button id="compose" class="primary" hidden>Send guidance</button>
+        <button id="manage" class="secondary" hidden>Manage access</button>
+        <span class="hint" id="action-note" role="status"></span>
+      </div>
       <div class="view-bar"><div class="view-switch" role="group" aria-label="Conversation view"><button id="show-sequence" class="active" aria-pressed="true">Message flow</button><button id="show-map" aria-pressed="false">Interaction map</button><button id="show-timeline" aria-pressed="false">Message list</button></div><span id="route-summary" class="route-summary" role="status">All interactions</span></div>
       <section id="interaction-panel" class="interaction-panel" aria-label="Agent interaction map"><div class="map-heading"><div><h2>Who’s talking to whom</h2><p id="map-summary">Choose a context to explore its interactions.</p></div><span class="map-key"><span aria-hidden="true">→</span> Directed messages</span></div><div id="interaction-map" class="interaction-map"></div><div class="map-footer"><span id="map-note">Select an agent or a connection to follow the exchange.</span><button id="clear-route" class="text-button" hidden>Clear focus</button></div><details class="connection-list"><summary>Browse connections</summary><div id="connections"></div><div class="connection-paging"><button id="previous-connections" class="text-button" hidden>Previous</button><span id="connection-page"></span><button id="next-connections" class="text-button" hidden>Next</button></div></details></section>
       <div class="filters" aria-label="Conversation filters">
@@ -75,6 +80,37 @@
   <dialog id="details-dialog" class="details-dialog" aria-labelledby="details-heading">
     <div class="section-heading"><h2 id="details-heading" tabindex="-1">Message details</h2><button id="return-message" class="secondary" type="button">Return to message</button></div>
     <div id="dialog-details"></div>
+  </dialog>
+  <dialog id="action-dialog" class="details-dialog action-dialog" aria-labelledby="action-title">
+    <div class="section-heading"><h2 id="action-title"></h2><button id="close-action" class="secondary">Close</button></div>
+    <p id="action-context" class="hint"></p>
+    <form id="guidance-form" autocomplete="off">
+      <label>Send to<select id="recipient"></select></label>
+      <label>Guidance<textarea id="guidance" rows="5" required maxlength="4000" placeholder="What should the team do next?"></textarea></label>
+      <p class="hint">All readers can see this message. Addressing a session helps route it. Agents must read and act on it themselves.</p>
+      <button class="primary" id="send-guidance">Send message</button>
+    </form>
+    <section id="management">
+      <form id="role-form" autocomplete="off">
+        <label>Assign to<select id="target-type"><option value="name">New user</option><option value="session_id">Existing session</option></select></label>
+        <label><span id="target-label">Display name</span><input id="target" required maxlength="128" spellcheck="false"></label>
+        <div class="actions">
+          <label>Role<select id="role"><option value="observer">Observer · read only</option><option value="facilitator">Facilitator · read and send guidance</option></select></label>
+          <label>Duration<select id="duration"><option value="900">15 minutes</option><option value="3600" selected>1 hour</option><option value="28800">8 hours</option><option value="86400">24 hours</option></select></label>
+        </div>
+        <button class="primary" id="assign">Grant access</button>
+      </form>
+      <div id="handoff" hidden>
+        <label>New session credential<input id="issued" type="password" readonly autocomplete="off"></label>
+        <button id="reveal" class="secondary" type="button" aria-pressed="false">Show credential</button>
+        <p class="hint">Reveal and copy the credential now. Share it through a secure channel. Closing this dialog clears it.</p>
+      </div>
+      <h3>Review direct grants</h3>
+      <label>Participant<select id="member"></select></label>
+      <p class="hint">Only loaded participants appear here. Other grants and access inherited from a parent may still apply after revocation.</p>
+      <div id="grant-list"></div>
+    </section>
+    <p id="action-status" role="status"></p>
   </dialog>
 </body>
 </html>

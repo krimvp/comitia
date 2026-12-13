@@ -6,7 +6,7 @@ import {createServer} from 'node:http';
 import {readFile, mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn, execFileSync} from 'node:child_process';
 let server, browser, base, liveMessages, taskTitle, tasksAvailable, participantsAvailable, resume, expired, daemon, daemonHome, embedded;
 let unavailable;
 try {
@@ -407,5 +407,63 @@ for(const colorScheme of ['light','dark']) browserTest(`identity fonts and colou
   await page.locator('#show-map').click();
   const map=await page.locator('.node-id').first().evaluate(e=>({fg:getComputedStyle(e).fill,bg:getComputedStyle(document.querySelector('.node-bg')).fill}));check(map.fg,map.bg);
   await page.locator('#disconnect').click();
-  const primary=await page.locator('.primary').evaluate(e=>({fg:getComputedStyle(e).color,bg:getComputedStyle(e).backgroundColor}));check(primary.fg,primary.bg);
+  const primary=await page.locator('#connect.primary').evaluate(e=>({fg:getComputedStyle(e).color,bg:getComputedStyle(e).backgroundColor}));check(primary.fg,primary.bg);
+});
+
+browserTest('administrator grants a role, facilitator steers and revocation clears the real inspector', async t => {
+  if (!embedded) return t.skip('requires COMITIA_BINARY');
+  const env = {PATH:process.env.PATH, HOME:daemonHome, COMITIA_BOOTSTRAP_CREDENTIAL:'fixture'};
+  const run = (...args) => JSON.parse(execFileSync(process.env.COMITIA_BINARY,
+    ['--db', join(daemonHome,'test.db'), ...args], {env,encoding:'utf8'}));
+  env.COMITIA_CREDENTIAL = run('bootstrap').credential.Token;
+  const workspace = run('workspace-create','--name','Test');
+  run('context-create','--workspace-id',workspace.ID,'--name','Release');
+  const login = async token => {
+    const page = await browser.newPage();
+    t.after(()=>page.close());
+    page.setDefaultTimeout(5000);
+    await page.goto(embedded+'/ui/');
+    await page.fill('#credential', token);
+    await page.click('#connect');
+    await page.waitForFunction(()=>document.querySelector('#sync-status').textContent.startsWith('Updated'));
+    assert.equal(await page.evaluate(()=>sessionStorage.length+localStorage.length),0);
+    return page;
+  };
+  const admin = await login(env.COMITIA_CREDENTIAL);
+  async function grant(name,role) {
+    await admin.click('#manage');
+    await admin.fill('#target',name);
+    await admin.selectOption('#role',role);
+    await admin.click('#assign');
+    await admin.waitForSelector('#issued:visible');
+    assert.equal(await admin.getAttribute('#issued','type'),'password');
+    await admin.click('#reveal');
+    assert.equal(await admin.getAttribute('#issued','type'),'text');
+    const token = await admin.inputValue('#issued'), id = await admin.inputValue('#member');
+    await admin.click('#close-action');
+    assert.equal(await admin.inputValue('#issued'),'');
+    return {page:await login(token),id};
+  }
+  const observer = await grant('Observer','observer');
+  assert.equal(await observer.page.isVisible('#manage'),false);
+  assert.equal(await observer.page.isVisible('#compose'),false);
+  const facilitator = await grant('Facilitator','facilitator');
+  await facilitator.page.click('#compose');
+  await facilitator.page.selectOption('#recipient',observer.id);
+  await facilitator.page.fill('#guidance','Recheck the release notes');
+  await facilitator.page.click('#send-guidance');
+  await facilitator.page.waitForSelector('#action-note:text("Sent message #1")');
+  await observer.page.click('#show-timeline');
+  await observer.page.click('#load-more');
+  await observer.page.waitForSelector('.message-body:text("Recheck the release notes")');
+  await admin.click('#load-more');
+  await admin.waitForFunction(()=>!document.querySelector('#load-more').disabled);
+  await admin.click('#manage');
+  await admin.selectOption('#member',facilitator.id);
+  admin.once('dialog',d=>d.accept());
+  await admin.click('#grant-list button');
+  await admin.waitForSelector('#action-status:text("Grant revoked")');
+  await facilitator.page.click('#load-more');
+  await facilitator.page.waitForSelector('#connect-panel:visible');
+  assert.equal(await facilitator.page.isVisible('#compose'),false);
 });

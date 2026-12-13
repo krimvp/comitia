@@ -51,7 +51,7 @@ func typedEndpoint[Q, R any](call func(context.Context, string, Q) (R, error)) e
 
 func (h *handler) endpoints() map[string]endpoint {
 	routes := make(map[string]endpoint)
-	for _, group := range []map[string]endpoint{h.sessionRoutes(), h.contextRoutes(), h.grantRoutes(), h.messageRoutes(), h.taskRoutes(), h.presenceRoutes(), h.infoRoutes()} {
+	for _, group := range []map[string]endpoint{h.sessionRoutes(), h.accessRoutes(), h.contextRoutes(), h.grantRoutes(), h.messageRoutes(), h.taskRoutes(), h.presenceRoutes(), h.infoRoutes()} {
 		for path, call := range group {
 			routes[path] = call
 		}
@@ -65,13 +65,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", requestID)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, comitia.Invalidf("method must be POST"), http.StatusMethodNotAllowed)
 		return
 	}
 	token, ok := bearer(r.Header.Get("Authorization"))
-	if !ok {
+	if !ok || len(r.Header.Values("Authorization")) != 1 {
 		writeError(w, comitia.ErrUnauthenticated, 0)
 		return
 	}

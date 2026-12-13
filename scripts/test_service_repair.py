@@ -297,7 +297,27 @@ class MacFixture(helpers.Base):
             self.viewer_port = helpers.free_port()
 
     def install_mac(self):
-        self.mac('--with-viewer', '--port', str(self.server_port), '--viewer-port', str(self.viewer_port))
+        self.mac('--port', str(self.server_port))
+
+    def install_legacy_viewer(self):
+        import install_macos_service as mac
+        self.install_mac()
+        run = local.runner(self.root/'bin/comitia', self.root/'data/comitia.db')
+        cid = json.loads((self.root/'local-context.json').read_text())['context_id']
+        cred = run('delegate', '--name', 'Legacy viewer', '--ttl', '1h', '--grant-ttl', '1800s',
+                   '--context-id', cid, '--permissions', 'read', token=local.token(self.root/'credentials/owner.json'))
+        local.private_json(self.root/'credentials/viewer.json', cred)
+        (self.root/'credentials/viewer-launch-key').write_text('legacy')
+        cfg = mac.service_configs(self.root, self.server_port, self.viewer_port)[1]
+        label = cfg['Label']
+        (self.home/'Library/LaunchAgents'/f'{label}.plist').write_bytes(plistlib.dumps(cfg))
+        self.loaded.add(label)
+        self.loaded_configs[label] = cfg
+        service = self.root/'service.json'
+        service.write_text(json.dumps({**json.loads(service.read_text()), 'viewer_url':f'http://127.0.0.1:{self.viewer_port}'}))
+        (self.root/'viewer').mkdir()
+        (self.root/'bin/comitia-viewer').touch()
+        (self.home/'.local/bin/comitia-viewer').symlink_to(self.root/'bin/comitia-viewer')
 
     def mac(self, *args):
         real_run = subprocess.run
@@ -329,57 +349,52 @@ class MacFixture(helpers.Base):
             runpy.run_path(str(SCRIPTS/'install_macos_service.py'), run_name='__main__')
 
 class MacRepairTest(MacFixture):
-    def test_bare_reinstall_keeps_both_saved_ports(self):
+    def test_bare_reinstall_keeps_saved_port(self):
         self.install_mac()
-        self.mac('--with-viewer')
+        self.mac()
         config = json.loads((self.root/'service.json').read_text())
-        self.assertEqual(config, {'server_url': f'http://127.0.0.1:{self.server_port}',
-                                  'viewer_url': f'http://127.0.0.1:{self.viewer_port}'})
+        self.assertEqual(config, {'server_url': f'http://127.0.0.1:{self.server_port}'})
 
     def test_changed_ports_are_checked_even_when_launchd_has_loaded_services(self):
         self.install_mac()
-        for flag in ('--port', '--viewer-port'):
-            with self.subTest(flag=flag), socket.socket() as occupied:
-                occupied.bind(('127.0.0.1', 0))
-                port = occupied.getsockname()[1]
-                before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
-                calls = len(self.manager_calls)
-                with self.assertRaisesRegex(SystemExit, f'Port {port} is already occupied'):
-                    self.mac('--with-viewer', flag, str(port))
-                self.assertEqual({p: p.read_bytes() for p in before}, before)
-                self.assertFalse(any(c[1] != 'print' for c in self.manager_calls[calls:]))
+        with socket.socket() as occupied:
+            occupied.bind(('127.0.0.1', 0))
+            port = occupied.getsockname()[1]
+            before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
+            calls = len(self.manager_calls)
+            with self.assertRaisesRegex(SystemExit, f'Port {port} is already occupied'):
+                self.mac('--port', str(port))
+            self.assertEqual({p: p.read_bytes() for p in before}, before)
+            self.assertFalse(any(c[1] != 'print' for c in self.manager_calls[calls:]))
 
     def test_interrupted_port_change_checks_loaded_arguments_not_rewritten_plist(self):
-        for flag, label, key in (('--port', 'com.comitia.server', 'server_url'),
-                                 ('--viewer-port', 'com.comitia.viewer', 'viewer_url')):
-            with self.subTest(flag=flag), socket.socket() as old_daemon, socket.socket() as unrelated:
-                self.install_mac()
-                old_port = self.server_port if key == 'server_url' else self.viewer_port
-                old_daemon.bind(('127.0.0.1', old_port))
+        label = 'com.comitia.server'
+        with socket.socket() as old_daemon, socket.socket() as unrelated:
+            self.install_mac()
+            old_daemon.bind(('127.0.0.1', self.server_port))
+            new_port = helpers.free_port()
+            while new_port == self.server_port:
                 new_port = helpers.free_port()
-                while new_port in (self.server_port, self.viewer_port):
-                    new_port = helpers.free_port()
-                loaded = self.loaded_configs[label]
-                self.fail_lint = label
-                with self.assertRaisesRegex(SystemExit, 'plutil'):
-                    self.mac('--with-viewer', flag, str(new_port))
-                self.fail_lint = None
-                self.assertEqual(local.saved_port(self.root, key), new_port)
-                self.assertEqual(self.loaded_configs[label], loaded)
-                unrelated.bind(('127.0.0.1', new_port))
-                before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
-                calls = len(self.manager_calls)
-                with self.assertRaisesRegex(SystemExit, f'Port {new_port} is already occupied'):
-                    self.mac('--with-viewer')
-                self.assertEqual({p: p.read_bytes() for p in before}, before)
-                self.assertFalse(any(c[1] != 'print' for c in self.manager_calls[calls:]))
+            loaded = self.loaded_configs[label]
+            self.fail_lint = label
+            with self.assertRaisesRegex(SystemExit, 'plutil'):
+                self.mac('--port', str(new_port))
+            self.fail_lint = None
+            self.assertEqual(local.saved_port(self.root), new_port)
+            self.assertEqual(self.loaded_configs[label], loaded)
+            unrelated.bind(('127.0.0.1', new_port))
+            before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
+            calls = len(self.manager_calls)
+            with self.assertRaisesRegex(SystemExit, f'Port {new_port} is already occupied'):
+                self.mac()
+            self.assertEqual({p: p.read_bytes() for p in before}, before)
+            self.assertFalse(any(c[1] != 'print' for c in self.manager_calls[calls:]))
 
     def test_matching_running_jobs_allow_repair_of_occupied_saved_ports(self):
         self.install_mac()
-        with socket.socket() as server, socket.socket() as viewer:
+        with socket.socket() as server:
             server.bind(('127.0.0.1', self.server_port))
-            viewer.bind(('127.0.0.1', self.viewer_port))
-            self.mac('--with-viewer')
+            self.mac()
 
     def test_loaded_job_without_running_process_evidence_does_not_own_port(self):
         self.install_mac()
@@ -388,11 +403,11 @@ class MacRepairTest(MacFixture):
             self.running = False
             before = {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
             with self.assertRaisesRegex(SystemExit, 'already occupied'):
-                self.mac('--with-viewer')
+                self.mac()
             self.assertEqual({p: p.read_bytes() for p in before}, before)
 
     def test_uninstall_removes_only_matching_plists_and_links_and_keeps_data(self):
-        self.install_mac()
+        self.install_legacy_viewer()
         saved = {p: p.read_bytes() for p in [self.root/'data/comitia.db', self.root/'credentials/viewer-launch-key',
                                               *self.root.glob('credentials/*.json')]}
         custom = self.home/'.local/bin/comitia'
@@ -425,22 +440,13 @@ class MacRepairTest(MacFixture):
         self.assertFalse((self.home/'Library/LaunchAgents/com.comitia.server.plist').exists())
 
     def test_uninstall_removes_viewer_plist_from_before_the_scoped_launcher(self):
-        self.install_mac()
+        self.install_legacy_viewer()
         path = self.home/'Library/LaunchAgents/com.comitia.viewer.plist'
         config = plistlib.loads(path.read_bytes())
         config['ProgramArguments'] = config['ProgramArguments'][:-4] + ['--credential-file', str(self.root/'credentials/owner.json')]
         path.write_bytes(plistlib.dumps(config))
         self.mac('--uninstall')
         self.assertFalse(path.exists())
-
-    def test_unrelated_viewer_command_is_refused_before_installing(self):
-        link = self.home/'.local/bin/comitia-viewer'
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.write_text('my viewer\n')
-        with self.assertRaisesRegex(SystemExit, 'unrelated command'):
-            self.install_mac()
-        self.assertEqual([p.name for p in self.root.iterdir()] if self.root.exists() else [], ['.install.lock'])
-        self.assertEqual(link.read_text(), 'my viewer\n')
 
     def viewer_files(self):
         return [self.home/'Library/LaunchAgents/com.comitia.viewer.plist', self.home/'.local/bin/comitia-viewer',
@@ -462,13 +468,13 @@ class MacRepairTest(MacFixture):
         self.assertFalse(any('World viewer' in c['args'] for c in self.calls()))
         self.assertTrue((self.home/'Library/LaunchAgents/com.comitia.server.plist').exists())
 
-    def test_viewer_port_requires_the_viewer(self):
+    def test_viewer_flags_retired(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            self.mac('--viewer-port', str(self.viewer_port))
+            self.mac('--with-viewer')
         self.assertFalse(self.root.exists())
 
     def test_plain_reinstall_removes_an_installed_viewer(self):
-        self.install_mac()
+        self.install_legacy_viewer()
         session = json.loads((self.root/'credentials/viewer.json').read_text())['credential']['Session']['ID']
         saved = {p.name: p.read_bytes() for p in self.viewer_files()[4:]}
         self.mac()
@@ -480,16 +486,13 @@ class MacRepairTest(MacFixture):
         archive, = self.root.glob('backups/viewer-*')
         self.assertEqual({p.name: p.read_bytes() for p in archive.iterdir()}, saved)
         self.assertIn('com.comitia.server', self.loaded)
-        # Repeating the plain install, re-opting in and uninstalling all stay consistent.
         self.mac()
-        self.mac('--with-viewer')
-        self.assertTrue((self.root/'credentials/viewer.json').exists())
         self.mac('--uninstall')
         self.assertFalse((self.home/'Library/LaunchAgents/com.comitia.viewer.plist').exists())
         self.assertFalse((self.home/'.local/bin/comitia-viewer').is_symlink())
 
     def test_plain_reinstall_keeps_a_customized_viewer_plist_and_its_credentials(self):
-        self.install_mac()
+        self.install_legacy_viewer()
         path = self.home/'Library/LaunchAgents/com.comitia.viewer.plist'
         config = plistlib.loads(path.read_bytes())
         config['ThrottleInterval'] = 30
@@ -507,7 +510,7 @@ class MacDaemonTest(MacFixture):
 
     def test_removed_viewer_credential_is_revoked(self):
         self.fake = self.binary
-        self.install_mac()
+        self.install_legacy_viewer()
         credential = self.root/'credentials/viewer.json'
         token = local.token(credential)
         run = local.runner(self.binary, self.root/'data/comitia.db')
@@ -519,13 +522,11 @@ class MacDaemonTest(MacFixture):
 
     def test_daemon_binds_despite_inherited_client_routing_and_secrets(self):
         self.fake = self.binary
-        port, viewer_port = helpers.free_port(), helpers.free_port()
-        while viewer_port == port:
-            viewer_port = helpers.free_port()
+        port = helpers.free_port()
         with mock.patch.dict(os.environ, {'COMITIA_SERVER_URL': 'http://127.0.0.1:1',
                                          'COMITIA_CREDENTIAL': 'client-secret',
                                          'COMITIA_BOOTSTRAP_CREDENTIAL': 'bootstrap-secret'}):
-            self.mac('--with-viewer', '--port', str(port), '--viewer-port', str(viewer_port))
+            self.mac('--port', str(port))
             config = plistlib.loads((self.home/'Library/LaunchAgents/com.comitia.server.plist').read_bytes())
             env = dict(os.environ)
             env.update(config.get('EnvironmentVariables', {}))

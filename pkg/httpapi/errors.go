@@ -56,6 +56,7 @@ func writeOperationError(w http.ResponseWriter, err error, status int, operation
 	defaultStatus := http.StatusInternalServerError
 	switch info.Code {
 	case "unauthenticated":
+		w.Header().Set("WWW-Authenticate", `Bearer realm="comitia"`)
 		defaultStatus = http.StatusUnauthorized
 	case "forbidden":
 		defaultStatus = http.StatusForbidden

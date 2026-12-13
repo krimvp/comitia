@@ -149,4 +149,5 @@ var serverFeatures = []string{
 	"build_provenance",
 	"content_limits",
 	"context_references",
+	"conversation_roles",
 }

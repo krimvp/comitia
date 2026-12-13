@@ -85,3 +85,8 @@ type WriteStore interface {
 	TaskWriteStore
 	PresenceWriteStore
 }
+
+// PermissionGuidance is reserved for administrator-assigned facilitator grants.
+// Outside PermissionAll so ordinary grant/delegation requests and legacy
+// writers cannot mint this role. Full writers already have posting authority.
+const PermissionGuidance Permission = 1 << 30

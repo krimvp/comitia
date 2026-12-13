@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Install Comitia (and, with --with-viewer, the prototype world viewer) as per-user macOS launchd services."""
+"""Install Comitia as a per-user macOS launchd service."""
 import argparse
-import datetime
 import json
 import os
 from pathlib import Path
@@ -9,7 +8,6 @@ import plistlib
 import re
 import secrets
 import shutil
-import shlex
 import subprocess
 import sys
 
@@ -122,18 +120,16 @@ def remove_viewer(root, home, run, owner):
     unlink_managed(home/'.local/bin/comitia-viewer', root/'bin/comitia-viewer', [])
     if retained or failed:
         raise RuntimeError('Could not remove the existing world viewer ('+', '.join(retained+failed)+
-                           '); review it, or rerun with --with-viewer to keep it.')
+                           '); review the retained installation.')
     (root/'bin/comitia-viewer').unlink(missing_ok=True)
     shutil.rmtree(root/'viewer', ignore_errors=True)
     credential, key = root/'credentials/viewer.json', root/'credentials/viewer-launch-key'
     if not (credential.exists() or key.exists()):
         return None
     if credential.exists():
-        try:
-            run('revoke', '--session-id', json.loads(credential.read_text())['credential']['Session']['ID'],
-                token=local.token(owner))
-        except RuntimeError:
-            pass  # An expired or already revoked observer needs no revocation.
+        # Revocation is idempotent. Keep the credential for repair on failure.
+        run('revoke', '--session-id', json.loads(credential.read_text())['credential']['Session']['ID'],
+            token=local.token(owner))
     archive = root/'backups'/('viewer-'+secrets.token_hex(8))
     archive.mkdir(parents=True, mode=0o700)
     for path in (credential, key):
@@ -153,12 +149,9 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, help='Use an already built Comitia binary')
     parser.add_argument('--port', type=int, help='Server port (default: saved port, or 8080)')
-    parser.add_argument('--with-viewer', action='store_true',
-                        help='Also install the unsupported world prototype viewer as a service; without it, a viewer from an earlier install is removed')
-    parser.add_argument('--viewer-port', type=int, help='Viewer port with --with-viewer (default: saved port, or 4174)')
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument('--uninstall', action='store_true', help='Stop/disable and remove managed integration; keep data and credentials')
-    actions.add_argument('--rotate-credentials', action='store_true', help='Replace owner and local harness/viewer credentials before expiry')
+    actions.add_argument('--rotate-credentials', action='store_true', help='Replace owner and local harness credentials before expiry')
     parser.add_argument('--owner-credential', type=Path, help='Another active admin credential for rotation')
     parser.add_argument('--revoke-old', action='store_true', help='Revoke old sessions and descendants after rotation')
     args = parser.parse_args(argv)
@@ -178,29 +171,22 @@ def main(argv):
     if args.rotate_credentials:
         archive = local.rotate_credentials(root, local.runner(root/'bin/comitia', root/'data/comitia.db'),
                                            args.owner_credential, args.revoke_old)
-        print(f'Rotated local credentials. Originals: {archive}. Restart agent sessions and the viewer service, if installed.')
+        print(f'Rotated local credentials. Originals: {archive}. Restart agent sessions.')
         raise SystemExit(0)
     if args.owner_credential or args.revoke_old:
         parser.error('--owner-credential and --revoke-old require --rotate-credentials')
-    if args.viewer_port is not None and not args.with_viewer:
-        parser.error('--viewer-port requires --with-viewer')
     with local.installation_lock(root):
         args.port = local.installation_port(root, args.port, 8080)
-        if args.with_viewer:
-            args.viewer_port = local.installation_port(root, args.viewer_port, 4174, 'viewer_url')
-            if args.port == args.viewer_port:
-                parser.error('Choose distinct ports between 1024 and 65535.')
         launch_dir = Path.home() / 'Library/LaunchAgents'
-        labels = LABELS if args.with_viewer else LABELS[:1]
         domain = f'gui/{os.getuid()}'
-        for port, label, key in zip((args.port, args.viewer_port), labels, ('server_url', 'viewer_url')):
-            owned = False
-            if port == local.saved_port(root, key) and owns_service(launch_dir/f'{label}.plist', root, label, port):
-                owned = running_service(root, label, port)
-            local.preflight_port(port, owned)
+        label = LABELS[0]
+        owned = (args.port == local.saved_port(root) and
+                 owns_service(launch_dir/f'{label}.plist', root, label, args.port) and
+                 running_service(root, label, args.port))
+        local.preflight_port(args.port, owned)
         local_bin = Path.home()/'.local/bin'
         for name, target in managed_links(root).items():
-            if name == 'comitia-viewer' and not args.with_viewer:
+            if name == 'comitia-viewer':
                 continue
             link = local_bin/name
             if (link.exists() or link.is_symlink()) and not (link.is_symlink() and link.resolve() == target.resolve()):
@@ -214,8 +200,7 @@ def main(argv):
         run = local.runner(binary, database)
         context = local.bootstrap(run, root, database)
         owner = root/'credentials/owner.json'
-        # Without --with-viewer, retire an earlier viewer before its credential is validated.
-        archived = None if args.with_viewer else remove_viewer(root, Path.home(), run, owner)
+        archived = remove_viewer(root, Path.home(), run, owner)
         local.validate_install(run, root, context['context_id'])
         context['server_url'] = f'http://127.0.0.1:{args.port}'
         local.write_text(root/'local-context.json', json.dumps(context, indent=2)+'\n', mode=0o600)
@@ -242,64 +227,25 @@ def main(argv):
                 raise RuntimeError(f'Refusing to replace an unrelated command: {link}')
             link.symlink_to(client)
         urls = {'server_url': f'http://127.0.0.1:{args.port}'}
-        if args.with_viewer:
-            urls['viewer_url'] = f'http://127.0.0.1:{args.viewer_port}'
-            install_viewer(repo, root, local_bin, run, context, owner)
         service_config = root/'service.json'
         service_config.write_text(json.dumps(urls, indent=2)+'\n')
         service_config.chmod(0o600)
-        for config in service_configs(root, args.port, args.viewer_port)[:len(labels)]:
-            label = config['Label']
-            path = launch_dir/f'{label}.plist'
-            with path.open('wb') as stream:
-                plistlib.dump(config, stream)
-            path.chmod(0o600)
-            subprocess.run(['plutil', '-lint', str(path)], check=True, capture_output=True)
-            subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True)
-            subprocess.run(['launchctl', 'enable', f'{domain}/{label}'], check=True)
-            subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True)
+        config = service_configs(root, args.port, None)[0]
+        path = launch_dir/f'{label}.plist'
+        with path.open('wb') as stream:
+            plistlib.dump(config, stream)
+        path.chmod(0o600)
+        subprocess.run(['plutil', '-lint', str(path)], check=True, capture_output=True)
+        subprocess.run(['launchctl', 'bootout', f'{domain}/{label}'], capture_output=True)
+        subprocess.run(['launchctl', 'enable', f'{domain}/{label}'], check=True)
+        subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True)
         print(f'Comitia server: http://127.0.0.1:{args.port}')
-        if args.with_viewer:
-            print(f'Agent world (unsupported prototype): http://127.0.0.1:{args.viewer_port}')
-            print('Open with comitia-viewer; launcher authentication keeps the read-only credential server-side.')
-            print(f'Manual observer credential: {root / "credentials/viewer.json"}')
-            print('Rerun without --with-viewer to remove the viewer service.')
-        elif archived:
-            print(f'Removed the world viewer service (no --with-viewer); its observer session was revoked (unless already expired) and '
-                  f'its credentials moved to {archived}. Rerun with --with-viewer to reinstall it.')
-        else:
-            print('World viewer not installed (add --with-viewer for the unsupported prototype).')
+        if archived:
+            print(f'Removed the legacy viewer. Its credentials moved to {archived}.')
         print(f'Data: {database}')
         print(f'Owner expiry: {local.expires_at(owner).isoformat()}; rotate before expiry with --rotate-credentials.')
         print('Installed services start at login and restart automatically after exit.')
         print('Connected harnesses: '+(', '.join(names) or 'none')+'. Restart their sessions to load Comitia.')
-
-def install_viewer(repo, root, local_bin, run, context, owner):
-    """Install the opt-in viewer snapshot, its read-only observer, launcher key and command."""
-    # A reinstall never replaces an existing credential.
-    if not (root/'credentials/viewer.json').exists():
-        observer = run('delegate', '--name', 'World viewer', '--ttl', local.child_ttl(owner, datetime.timedelta(hours=744)),
-                       '--context-id', context['context_id'], '--permissions', 'read',
-                       '--grant-ttl', local.child_ttl(owner, datetime.timedelta(hours=720)), token=local.token(owner))
-        local.private_json(root/'credentials/viewer.json', observer)
-    launcher_key = root/'credentials/viewer-launch-key'
-    if not launcher_key.exists():
-        descriptor = os.open(launcher_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, 'w') as stream:
-            stream.write(secrets.token_urlsafe(32) + '\n')
-    viewer = root/'viewer'
-    shutil.copytree(repo/'tools/world-viewer', viewer, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.test.mjs'))
-    viewer_launcher = root/'bin/comitia-viewer'
-    viewer_launcher.write_text('#!/bin/sh\nexec /usr/bin/python3 ' + shlex.quote(str(viewer/'launch.py')) + '\n')
-    viewer_launcher.chmod(0o700)
-    link = local_bin/'comitia-viewer'
-    if link.is_symlink() and link.resolve() == viewer_launcher:
-        pass
-    elif link.exists() or link.is_symlink():
-        raise RuntimeError(f'Refusing to replace an unrelated command: {link}')
-    else:
-        link.symlink_to(viewer_launcher)
 
 if __name__ == '__main__':
     try:

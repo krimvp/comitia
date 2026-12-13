@@ -1,19 +1,15 @@
 // What the serving commands (serve, mcp, mcp-http) share: shutdown on a
-// signal, the long-poll drain, HTTP server timeouts, serve's listener and
-// serve's request logging. The serve-and-shut-down loop and the logging
-// wrapper themselves live in internal/httpserve, shared with package mcp.
+// signal, the long-poll drain, HTTP server timeouts and serve's listener.
 
 package main
 
 import (
 	"context"
-	"encoding/hex"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -73,27 +69,17 @@ func endWaits(api comitia.API) func() {
 	return func() {}
 }
 
-// serveLoggingHandler gives each request an X-Request-ID (the API handler may
-// replace it with the ID of an error it reports) and logs the allowlisted
-// method, the operation route, the status, the duration and that ID.
-func serveLoggingHandler(next http.Handler) http.Handler {
-	logged := httpserve.Logged(next, func(q httpserve.Request) {
-		route := "unknown"
-		if strings.HasPrefix(q.R.URL.Path, "/v1/") {
-			if operation := comitia.SafeOperation(strings.TrimPrefix(q.R.URL.Path, "/v1/")); operation != "unknown" {
-				route = "/v1/" + operation
-			}
-		} else if strings.HasPrefix(q.R.URL.Path, "/ui/") {
-			route = "/ui/"
-		}
-		requestID := q.Header.Get("X-Request-ID")
-		if decoded, err := hex.DecodeString(requestID); err != nil || len(decoded) != 16 {
-			requestID = "unknown"
-		}
-		log.Printf("comitia http method=%s route=%s status=%d duration_ms=%d request_id=%s", q.Method, route, q.Status, q.Elapsed.Milliseconds(), requestID)
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Request-ID", comitia.NewRequestID())
-		logged.ServeHTTP(w, r)
-	})
+// Both CLI servers use plaintext HTTP. Require a deliberate opt-in for
+// listeners outside loopback (for example a private container network).
+func checkListen(address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if !loopback(host) && os.Getenv("COMITIA_ALLOW_INSECURE_HTTP") != "true" {
+		return comitia.Invalidf("plaintext listeners require loopback; terminate TLS at a local proxy or explicitly set COMITIA_ALLOW_INSECURE_HTTP=true on a protected network")
+	}
+	return nil
 }
+
+func loopback(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }

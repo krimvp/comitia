@@ -146,7 +146,7 @@ func (s *Service) requireAuthenticated(r model.ReadStore, a authInfo, contextID 
 	}
 	for _, g := range gs {
 		if g.Permissions&permission == permission {
-			if permission&(model.PermissionWrite|model.PermissionClaim|model.PermissionCreate|model.PermissionAdmin) != 0 {
+			if permission&(model.PermissionWrite|model.PermissionGuidance|model.PermissionClaim|model.PermissionCreate|model.PermissionAdmin) != 0 {
 				if e := s.contextActiveAt(r, contextID, a.now); e != nil {
 					return a, nil, e
 				}

@@ -43,6 +43,7 @@ func runMCPHTTP(ctx context.Context, cfg config, api comitia.API, out *json.Enco
 	// credential, so it cannot use embedded SQLite.
 	fs := newFlags(cmd)
 	dir := fs.String("sessions-dir", env("COMITIA_SESSIONS_DIR", ""), "private delegated credential directory (default ~/.local/share/comitia/sessions)")
+	allowPath := fs.Bool("allow-path-credentials", false, "allow legacy credentials in URLs (unsafe for access logs)")
 	allowDelegation := fs.Bool("allow-delegation", false, "offer delegate_session (credential files are written on this host)")
 	listen := fs.String("listen", env("COMITIA_MCP_HTTP_LISTEN", "127.0.0.1:8391"), "listen address")
 	origins := fs.String("allowed-origins", env("COMITIA_MCP_HTTP_ALLOWED_ORIGINS", ""), "comma-separated Origin allowlist (empty rejects any request carrying an Origin)")
@@ -51,6 +52,9 @@ func runMCPHTTP(ctx context.Context, cfg config, api comitia.API, out *json.Enco
 	burst := fs.Int("rate-burst", 60, "per-credential burst size (0 disables)")
 	logRequests := fs.Bool("log-requests", false, "log allowlisted HTTP method, constant route, status and duration")
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := checkListen(*listen); err != nil {
 		return err
 	}
 	if cfg.serverURL == "" {
@@ -84,10 +88,14 @@ func runMCPHTTP(ctx context.Context, cfg config, api comitia.API, out *json.Enco
 		RatePerSecond:    *rate,
 		RateBurst:        *burst,
 	})
-	// Optional request logging uses only allowlisted, non-sensitive metadata.
-	if *logRequests {
-		handler = mcp.LoggingHandler(handler)
+	if !*allowPath {
+		handler = headerOnly(handler)
 	}
+	handler, shutdown, err := httpHandler(ctx, handler, "mcp-http", *logRequests)
+	if err != nil {
+		return err
+	}
+	defer shutdown()
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,
@@ -104,4 +112,14 @@ func runMCPHTTP(ctx context.Context, cfg config, api comitia.API, out *json.Enco
 		return err
 	}
 	return nil
+}
+
+func headerOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != mcp.PathPrefix && r.URL.Path != mcp.PathPrefix+"/" {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

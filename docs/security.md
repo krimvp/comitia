@@ -30,6 +30,8 @@ and blocks content writes even for administrators. It preserves authorized reads
 and reader bookkeeping, and does not cascade explicit archive state to children.
 An independent grant can retain read access after a creator grant ends.
 
+The [facilitator role](shared-server.md) reserves bit 30 for plain guidance. Only administrator role assignment can issue it.
+
 Permissions are independent bits; only defined bits may be granted, so a grant
 never silently gains a permission added later. `claim` without `read` lets a
 session work a task whose ID it was given, not read it: `get_task` is
@@ -95,16 +97,15 @@ false when unset or empty. Accepted true values are `1`, `t`, `T`, `true`,
 `--log-requests` flags take precedence over their respective environment
 variables, even invalid ones; use `=false` to disable either feature.
 
-Optional `mcp-http --log-requests` logging records only an allowlisted HTTP
-verb (unknown verbs become `other`), the constant `/mcp` route, status and
-duration. Request paths, query strings, headers (including protocol and MCP
+Optional [MCP request logs](shared-server.md#rest-and-telemetry) use a fixed
+`/mcp` route and allowlisted verbs. Request paths, query strings, headers (including protocol and MCP
 method headers), remote addresses and bodies are excluded because they can
 contain credentials or private coordination content.
 
-`mcp-http` also accepts the credential as the final path segment,
-`POST /mcp/<credential>`, for clients such as ChatGPT connectors that cannot
-send an Authorization header. The adapter has no flag to disable it; refuse
-that path at the proxy if unwanted. URLs leak through shell history, screenshots and proxy logs, so prefer the
+`mcp-http` requires a header by default. Legacy connectors using
+`POST /mcp/<credential>` require explicit `--allow-path-credentials`.
+The embeddable MCP handler retains path support, so restrict its mount.
+URLs leak through shell history, screenshots and proxy logs, so prefer the
 header. The nginx edge in `deploy/` keeps such URLs out of its logs: access
 logs omit the request line, path-credential locations discard their error log
 (nginx error entries always include the request line), and plain HTTP refuses

@@ -12,6 +12,8 @@ Start the HTTP adapter against the same database in one terminal:
 ./bin/comitia serve --listen 127.0.0.1:8080
 ```
 
+See [shared deployment](shared-server.md) for HTTPS, conversation roles, JSON logging and OpenTelemetry. CLI plaintext HTTP defaults to loopback only.
+
 ## REST requests
 
 Select it from another terminal with `--server-url` or `COMITIA_SERVER_URL`, set to the base URL without `/v1`; remote calls time out after 70 seconds. Without one, commands other than `bootstrap` and `serve` need an existing `--db`. The client still supplies a scoped credential. REST requests are POSTs to `/v1/` with `Content-Type: application/json` (any case; parameters and UTF-8 charset allowed) and a bearer credential; each route strictly accepts only its own fields, including nested inputs. Canonical requests use snake_case: for example, `contexts/create` takes `{"create_context":{"workspace_id":"ID","name":"work"}}`, `messages/append` takes `{"context_id":"ID","message":{"dedupe_key":"key","body":"hello"}}`, and negotiated canonical message records return `id`, `context_id`, `session_id`, `sequence`, and `created_at`. Permission fields retain the numeric bitmask used by the Go API; grant expiry is an RFC3339 `expires_at` timestamp.

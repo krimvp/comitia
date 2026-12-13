@@ -11,7 +11,7 @@ This guide is for anyone changing the code, person or agent. Read
   first run downloads that toolchain unless it is cached.
 - Python 3; the installer's TOML handling and its tests need 3.11 or newer. The
   scripts use the standard library only.
-- Node 22 for the inspector, landing page and world viewer tests; Playwright with
+- Node 22 for the inspector and landing page tests; Playwright with
   Chromium for the browser tests (installed per directory, see below).
 - `git` and `jq` (the executable recipes in `scripts/test_docs_onboarding.py`
   skip without `jq`).
@@ -46,7 +46,7 @@ their own; the durations are rough, on a four-core machine:
 | Step | Command | Time |
 |---|---|---|
 | Formatting | `test -z "$(gofmt -l .)"` | instant |
-| Node tests | `node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs tools/world-viewer/*.test.mjs` | 3 s |
+| Node tests | `node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs` | 3 s |
 | Vet | `go vet ./...` | seconds |
 | Python tests | `python3 -m unittest scripts/test_*.py` | 1 min |
 | Go tests | `go test -race -timeout 20m ./...` | 4 min |
@@ -86,8 +86,7 @@ from before the move to `pkg/` keeps an ignored `httpapi/` directory at the root
 - `internal/httpserve`: HTTP logging and the serve loop of the CLI and MCP.
 - `cmd/comitia`, `pkg/mcp`, `pkg/httpapi`: the adapters. `pkg/sqlite`: the
   driver and embedded stores. `pkg/storetest`: store conformance checks.
-- `pkg/httpapi/ui`: the inspector. `site`: the landing page. `tools/world-viewer`:
-  an experimental viewer.
+- `pkg/httpapi/ui`: the inspector. `site`: the landing page.
 - `scripts`: installers, clients and CI tooling ([scripts/README.md](scripts/README.md)).
   `deploy`: a past single-host deployment. `skills/comitia`: the agent skill.
 - `docs`: [the documentation](docs/README.md). `examples`: the compiled embedded program and evaluation fixtures.
@@ -223,8 +222,7 @@ example side by side: the one named in each heading.
 - **Test at the strongest boundary:** behaviour through `*Service`, a real
   SQLite store, a real HTTP server or a CLI process, not private helpers.
 - **A regression test fails before its fix.** Check that it does.
-- **Few dependencies.** Two direct Go modules today: the SQLite driver and a JSON
-  Schema validator. The driver is linked only through `pkg/sqlite`;
+- **Few dependencies.** Direct modules cover SQLite, JSON Schema and OpenTelemetry tracing. The driver is linked only through `pkg/sqlite`;
   `pkg/comitia`, `pkg/httpapi` and `pkg/mcp` must not link it
   (`import_boundary_test.go`). Scripts use Python's standard library;
   Playwright is the only Node dependency. Ask before adding one.

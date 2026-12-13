@@ -47,6 +47,7 @@ var errorTexts = map[string]error{
 	module + "/pkg/httpapi.ErrBootstrapOffline":                httpapi.ErrBootstrapOffline,
 	module + "/pkg/httpapi.ErrClaimRecoveryUnsupported":        httpapi.ErrClaimRecoveryUnsupported,
 	module + "/pkg/httpapi.ErrReferenceListUnsupported":        httpapi.ErrReferenceListUnsupported,
+	module + "/pkg/httpapi.ErrAccessUnsupported":               httpapi.ErrAccessUnsupported,
 	module + "/pkg/httpapi.ErrResponseTooLarge":                httpapi.ErrResponseTooLarge,
 	module + "/pkg/httpapi.ErrTaskFiltersUnsupported":          httpapi.ErrTaskFiltersUnsupported,
 	module + "/pkg/httpapi.ErrTaskMutationReceiptsUnsupported": httpapi.ErrTaskMutationReceiptsUnsupported,

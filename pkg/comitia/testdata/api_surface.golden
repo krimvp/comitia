@@ -135,6 +135,8 @@ method API value.RevokeSession func(context.Context, string, string) error
 method API value.ServerInfo func(context.Context, string) (ServerInfo, error)
 method API value.SetInstanceResume func(context.Context, string, string, *AgentInstance, json.RawMessage) error
 method API value.WaitMessages func(context.Context, string, string, int64, time.Duration, ...MessageFilters) ([]Message, error)
+method AccessAPI value.AssignRole func(ctx context.Context, token string, input RoleInput) (RoleResult, error)
+method AccessAPI value.ContextAccess func(ctx context.Context, token string, contextID string, targetSessionID string) (Access, error)
 method BatchContextReadStore value.ContextArchiveTimes func([]string, time.Time) (map[string]*time.Time, error)
 method BatchContextReadStore value.GrantsForContexts func(string, []string, time.Time) (map[string][]Grant, error)
 method ChangeVersionStore value.ChangeVersion func(context.Context) (uint64, error)
@@ -243,12 +245,14 @@ method Service pointer.AckMessages func(ctx context.Context, raw string, cid str
 method Service pointer.AddReference func(ctx context.Context, raw string, in AddReferenceInput) (Reference, error)
 method Service pointer.AppendMessage func(ctx context.Context, raw string, cid string, in MessageInput) (Message, error)
 method Service pointer.ArchiveContext func(ctx context.Context, raw string, contextID string) error
+method Service pointer.AssignRole func(ctx context.Context, raw string, in RoleInput) (RoleResult, error)
 method Service pointer.Bootstrap func(ctx context.Context, in BootstrapInput) (Principal, Credential, error)
 method Service pointer.CancelTask func(ctx context.Context, raw string, tid string, in TaskOutcomeInput) (Task, error)
 method Service pointer.CheckPermissions func(ctx context.Context, raw string, contextID string, permissions Permission) error
 method Service pointer.ClaimTask func(ctx context.Context, raw string, taskID string, lease time.Duration, instance ...AgentInstance) (TaskClaim, error)
 method Service pointer.ClaimTaskWithOperation func(ctx context.Context, raw string, taskID string, lease time.Duration, operationID string, instance ...AgentInstance) (TaskClaim, error)
 method Service pointer.CompleteTask func(ctx context.Context, raw string, taskID string, claimToken string, version int64) (Task, error)
+method Service pointer.ContextAccess func(ctx context.Context, raw string, cid string, target string) (Access, error)
 method Service pointer.CreateChildContext func(ctx context.Context, raw string, in CreateChildContextInput) (WorkContext, error)
 method Service pointer.CreateContext func(ctx context.Context, raw string, in CreateContextInput) (WorkContext, error)
 method Service pointer.CreatePrincipal func(ctx context.Context, raw string, name string) (Principal, error)
@@ -370,6 +374,8 @@ method WriteStore value.Tasks func(string, TaskStatus, int) ([]Task, error)
 method WriteStore value.TouchInstancePresence func(InstancePresence) error
 method WriteStore value.Workspace func(string) (Workspace, error)
 type API interface{ServerInfoAPI; SessionAPI; ContextAPI; GrantAPI; MessageAPI; TaskAPI; PresenceAPI}
+type Access struct{SessionID string "json:\"session_id\""; Admin bool "json:\"admin\""; CanPost bool "json:\"can_post\""; Grants []RoleGrant "json:\"grants\""}
+type AccessAPI interface{AssignRole(ctx context.Context, token string, input RoleInput) (RoleResult, error); ContextAccess(ctx context.Context, token string, contextID string, targetSessionID string) (Access, error)}
 type AddReferenceInput struct{ContextID string; Kind string; URI string}
 type AgentInstance struct{ID string "json:\"id\""; Label string "json:\"label,omitempty\""}
 type ApprovalPayload struct{ArtifactRefs []string "json:\"artifact_refs\""; Verdict ApprovalVerdict "json:\"verdict\""; Checks []string "json:\"checks\""; BlockingCount *int "json:\"blocking_count\""; Summary string "json:\"summary,omitempty\""}
@@ -455,6 +461,9 @@ type ReferenceListAPI interface{ListReferences(ctx context.Context, token string
 type ReferenceListStore interface{ReferencesAfter(contextID string, created string, afterID string, limit int) ([]Reference, error)}
 type ReferencePage struct{References []Reference "json:\"references\""; NextAfter string "json:\"next_after\""; HasMore bool "json:\"has_more\""}
 type RequestPayload struct{Operation string "json:\"operation\""; Instructions string "json:\"instructions\""; ExpectedResponders []string "json:\"expected_responders\""; Deadline string "json:\"deadline\""; ArtifactRefs []string "json:\"artifact_refs,omitempty\""}
+type RoleGrant struct{IssuerSessionID string "json:\"issuer_session_id\""; ID string "json:\"id\""; SessionID string "json:\"session_id\""; Role string "json:\"role\""; ExpiresAt time.Time "json:\"expires_at\""}
+type RoleInput struct{ContextID string "json:\"context_id\""; Name string "json:\"name,omitempty\""; SessionID string "json:\"session_id,omitempty\""; Role string "json:\"role\""; TTLSeconds int64 "json:\"ttl_seconds\""}
+type RoleResult struct{Grant RoleGrant "json:\"grant\""; Token string "json:\"token,omitempty\""}
 type SQLiteStore struct{db *sql.DB; readers *sql.DB; writers chan struct{}; changes sqliteChanges; anchor *sql.DB}
 type ServerInfo struct{Version string "json:\"version\""; ProtocolVersion string "json:\"protocol_version\""; Features []string "json:\"features\""; Build BuildInfo "json:\"build\""; Limits *ContentLimits "json:\"limits,omitempty\""; Client *BuildInfo "json:\"client,omitempty\""; ClientStale *bool "json:\"client_stale,omitempty\""; ClientMissingFeatures []string "json:\"client_missing_features,omitempty\""; ClientHint string "json:\"client_hint,omitempty\""}
 type ServerInfoAPI interface{ServerInfo(context.Context, string) (ServerInfo, error)}
@@ -516,11 +525,13 @@ method Client pointer.AckMessages func(ctx context.Context, token string, id str
 method Client pointer.AddReference func(ctx context.Context, token string, input AddReferenceInput) (Reference, error)
 method Client pointer.AppendMessage func(ctx context.Context, token string, id string, input MessageInput) (Message, error)
 method Client pointer.ArchiveContext func(ctx context.Context, token string, id string) error
+method Client pointer.AssignRole func(ctx context.Context, token string, in RoleInput) (RoleResult, error)
 method Client pointer.Bootstrap func(context.Context, BootstrapInput) (Principal, Credential, error)
 method Client pointer.CancelTask func(ctx context.Context, token string, tid string, in TaskOutcomeInput) (Task, error)
 method Client pointer.ClaimTask func(ctx context.Context, token string, id string, lease time.Duration, instances ...AgentInstance) (TaskClaim, error)
 method Client pointer.ClaimTaskWithOperation func(ctx context.Context, token string, id string, lease time.Duration, operationID string, instances ...AgentInstance) (TaskClaim, error)
 method Client pointer.CompleteTask func(ctx context.Context, token string, id string, key string, version int64) (Task, error)
+method Client pointer.ContextAccess func(ctx context.Context, token string, cid string, target string) (Access, error)
 method Client pointer.CreateChildContext func(ctx context.Context, token string, input CreateChildContextInput) (WorkContext, error)
 method Client pointer.CreateContext func(ctx context.Context, token string, input CreateContextInput) (WorkContext, error)
 method Client pointer.CreatePrincipal func(ctx context.Context, token string, name string) (Principal, error)
@@ -563,6 +574,7 @@ method Client pointer.SupportsMessageReadOptions func() bool
 method Client pointer.WaitMessages func(ctx context.Context, token string, id string, after int64, timeout time.Duration, filters ...MessageFilters) ([]Message, error)
 method Client pointer.WaitMessagesPage func(ctx context.Context, token string, id string, after int64, timeout time.Duration, filters ...MessageFilters) (MessagePage, error)
 type Client struct{base *url.URL; http *http.Client; InstanceDefaults InstanceDefaults; waits *waitDrain; querySupported *atomic.Bool}
+var ErrAccessUnsupported error = "invalid input: server does not support conversation roles"
 var ErrBootstrapOffline error = "bootstrap is available only to embedded clients"
 var ErrClaimRecoveryUnsupported error = "invalid input: claim recovery unsupported by this server; upgrade the server before retrying"
 var ErrReferenceListUnsupported error = "invalid input: server does not support listing references; upgrade the server before retrying"

@@ -81,3 +81,18 @@
 .connect-form::before{top:-5px;left:-5px;border-width:2px 0 0 2px}
 .connect-form::after{bottom:-5px;right:-5px;border-width:0 2px 2px 0}
 .sidebar .text-button{color:var(--blue)}
+
+.actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}
+.actions:has(>button[hidden]+button[hidden] + :empty) {display:none}
+.action-dialog {width:min(510px,calc(100% - 24px));overflow-wrap:anywhere}
+.action-dialog label {display:grid;gap:5px;margin:12px 0;font-size:14px;font-weight:600;min-width:0}
+.action-dialog .actions {align-items:start;margin:0}
+.action-dialog .actions label {flex:1 1 155px}
+.action-dialog :is(select,input,textarea) {font-weight:400;border-radius:4px}
+.action-dialog textarea {font:inherit;resize:vertical;color:var(--ink);background:var(--paper);border:1px solid var(--control-line);padding:12px;width:100%}
+.action-dialog textarea:focus-visible {outline:3px solid var(--blue);outline-offset:3px}
+.action-dialog h3 {border-top:1px solid var(--line);margin:24px 0 0;padding-top:16px}
+.action-dialog .primary {margin-top:12px}
+#action-status {font-size:14px;color:var(--blue)}
+#grant-list button {margin-left:10px;color:var(--error)}
+#handoff {margin:14px 0;padding:12px 16px;background:var(--selected)}

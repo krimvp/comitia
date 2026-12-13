@@ -27,6 +27,7 @@ test('inspector controller uses only read endpoints, rejects stale contexts and 
     const ok=data=>({ok:true,status:200,json:async()=>data});
     if(expired) return {ok:false,status:403};
     if(path.endsWith('/contexts/list'))return ok({contexts});
+    if(path.endsWith('/contexts/access'))return ok({admin:false,can_post:false});
     if(path.endsWith('/contexts/get'))return ok({context:contexts.find(c=>c.ID===body.context_id)});
     if(path.endsWith('/contexts/children'))return ok({contexts:[]});
     if(path.endsWith('/participants/list'))return ok({participants:[{SessionID:'agent',Name:'<script>not executable</script>'}]});
@@ -43,7 +44,7 @@ test('inspector controller uses only read endpoints, rejects stale contexts and 
     elements.get('credential').value='test-observer';
     await elements.get('connect-form').fire('submit');
     assert.equal(elements.get('credential').value,'');
-    assert.equal(storage.get(credentialKey),'test-observer');
+    assert.equal(storage.has(credentialKey),false);
     assert.equal(elements.get('connect-panel').hidden,true);
     assert.match(text(elements.get('messages')),/<img src=x onerror=bad\(\)>/);
     assert.match(text(elements.get('messages')),/<b>Issue worker<\/b> \(worker\) \(self-reported\)/);
@@ -84,7 +85,7 @@ test('inspector controller uses only read endpoints, rejects stale contexts and 
     assert.match(text(elements.get('messages')),/Current B message/);
     assert.doesNotMatch(text(elements.get('messages')),/stale A result/);
     assert.doesNotMatch(text(elements.get('sequence-routes')),/stale A result/);
-    assert.ok(calls.every(c=>['/v1/contexts/list','/v1/contexts/get','/v1/contexts/children','/v1/messages/replay','/v1/participants/list','/v1/tasks/list','/v1/instances/list'].includes(c.path)));
+    assert.ok(calls.every(c=>['/v1/contexts/list','/v1/contexts/get','/v1/contexts/access','/v1/contexts/children','/v1/messages/replay','/v1/participants/list','/v1/tasks/list','/v1/instances/list'].includes(c.path)));
     assert.equal(calls.find(c=>c.path.endsWith('/messages/replay')&&c.body.context_id==='b').body.after,0);
     expired=true;await elements.get('load-more').fire('click');
     assert.equal(elements.get('workspace').hidden,true);
@@ -101,16 +102,13 @@ test('inspector controller uses only read endpoints, rejects stale contexts and 
     elements.get('credential').value='test-observer';
     await elements.get('connect-form').fire('submit');
     await globalThis.window.fire('pagehide');
-    assert.equal(storage.get(credentialKey),'test-observer');
-    // Loading a new controller models refresh while retaining tab storage.
-    await import(`../ui/app.js?refresh-test=${Date.now()}`);
-    assert.equal(elements.get('connect-panel').hidden,true);
-    assert.equal(elements.get('context-title').textContent,'Context A');
-    await elements.get('disconnect').fire('click');
     assert.equal(storage.has(credentialKey),false);
+    // Refresh cannot reuse a credential, including one left by an old version.
+    storage.set(credentialKey,'legacy');
     const callsBefore=calls.length;
     await import(`../ui/app.js?disconnected-test=${Date.now()}`);
     assert.equal(calls.length,callsBefore);
+    assert.equal(storage.has(credentialKey),false);
     assert.equal(elements.get('connect-panel').hidden,false);
   } finally {Object.assign(globalThis,saved);}
 });
@@ -192,6 +190,7 @@ test('inspector pages task and participant tails and retains them on refresh',as
     const path=new URL(url).pathname,body=JSON.parse(options.body);calls.push({path,body});
     const ok=data=>({ok:true,status:200,json:async()=>data});
     if(path.endsWith('/contexts/list'))return ok({contexts});
+    if(path.endsWith('/contexts/access'))return ok({admin:false,can_post:false});
     if(path.endsWith('/contexts/get'))return ok({context:contexts.find(c=>c.ID===body.context_id)});
     if(path.endsWith('/contexts/children'))return ok({contexts:[]});
     if(path.endsWith('/messages/replay'))return ok({messages:[]});

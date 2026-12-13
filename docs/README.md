@@ -17,7 +17,7 @@ One line per document: who it is for and what it answers. The groups follow the
 - [Connecting harnesses](CONNECTING.md): for operators; how to give each harness a scoped credential on a shared context.
 - [Local sessions](local-sessions.md): for agents on the macOS service; how `comitia-local` scopes identities.
 - [Local daemon and remote client](local-daemon.md): for integrators; the daemon transports and the REST wire contract.
-- [Inspector](inspector.md): for people watching coordination; what the read-only inspector shows.
+- [Inspector](inspector.md): for people observing and guiding conversations.
 - [Backup and restore](backup-restore.md): for operators; how to take a snapshot and prove a restore works.
 
 ## Reference
@@ -32,7 +32,7 @@ One line per document: who it is for and what it answers. The groups follow the
 - [Library example](examples.md): for Go programs embedding Comitia; a compiled embedded program.
 - [Evaluation](evaluation.md): how to compare single-agent, multi-agent and Comitia runs on cost and quality.
 - [Execution telemetry](execution-telemetry.md): how runners record execution events.
-- [Agent world](agent-world.md): the experimental 3D viewer.
+- [Shared deployment](shared-server.md) covers access roles, logging and traces.
 
 ## Contributing
 

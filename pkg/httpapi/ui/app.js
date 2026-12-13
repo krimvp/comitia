@@ -1,3 +1,4 @@
+import {conversationActions} from './actions.mjs';
 import {taskMarker, taskEvent} from './task-outcomes.mjs';
 import {on, renderChildren} from './dom.mjs';
 import {normalizeResponse} from './wire.mjs';
@@ -12,15 +13,9 @@ const state = new ConversationState();
 const history = new HistoryWindows();
 const apiBase = new URL('../v1/', location.href);
 const credentialKey = `comitia.inspector.credential:${apiBase.href}`;
-function savedCredential() {
-  try { return sessionStorage.getItem(credentialKey) || ''; } catch { return ''; }
-}
-function rememberCredential(value) {
-  try {
-    if (value) sessionStorage.setItem(credentialKey, value);
-    else sessionStorage.removeItem(credentialKey);
-  } catch { /* Browsers that block storage can still connect manually. */ }
-}
+// Discard credentials saved by older inspectors. New logins stay in memory.
+try { sessionStorage.removeItem(credentialKey); } catch { /* Storage may be disabled. */ }
+const actions = conversationActions({request, sync, disconnect, participants:()=>participants});
 let token = '', connection = 0, controller = new AbortController(), timer;
 let contexts = [], contextsAfter = '', contextsBusy = false;
 // Parent ID -> child metadata from contexts/children (parents whose listing hit the cap are truncated),
@@ -147,9 +142,9 @@ function instanceLabel(message) {
   return ` · ${instance.label ? `${instance.label} (${instance.id})` : instance.id} (self-reported)`;
 }
 
-function disconnect(message = '', forget = true) {
+function disconnect(message = '') {
+  actions.reset();
   closeDetails(false); $('selection-status').textContent = '';
-  if (forget) rememberCredential('');
   connection++; controller.abort(); controller = new AbortController(); clearTimeout(timer);
   token = ''; state.reset(); history.reset(); displayStart = null; contexts = []; contextsAfter = ''; contextsBusy = false; children = new Map(); truncated = new Set(); taskTitles = new Map();
   participants = []; tasks = []; resetDiscovery(); instances = []; instancesUnavailable = false; selected = ''; thread = ''; route = null; connectionPage = 0; busy = false; failures = 0;
@@ -254,6 +249,7 @@ async function loadContexts(refresh = false) {
   } finally { if (conn === connection) contextsBusy = false; }
 }
 function clearContext() {
+  actions.reset();
   closeDetails(false); $('selection-status').textContent = '';
   sequenceOptions = {}; sequenceFilterKey = '';
   controller.abort(); controller = new AbortController(); clearTimeout(timer); state.reset(); history.reset();
@@ -266,6 +262,7 @@ function clearContext() {
   renderTasks(); renderInstances(); renderMessages(); renderDetails(); renderBoard();
 }
 async function openContext(id, after = 0, navigate = false) {
+  actions.reset();
   if (!navigate) history.reset(after);
   followLatest = true;
   closeDetails(false); $('selection-status').textContent = '';
@@ -284,6 +281,7 @@ async function openContext(id, after = 0, navigate = false) {
     $('context-title').textContent = result.context.Name;
     if (result.context.Archived) $('context-meta').textContent = `${id} · Archived ${date(result.context.ArchivedAt)}`;
     $('workspace-label').textContent = `WORKSPACE ${shortID(result.context.WorkspaceID)}`;
+    actions.load(result.context);
     await sync(generation);
   } catch(error) { fail(error, generation); }
 }
@@ -550,7 +548,6 @@ function renderDetails() {
 async function connect(value) {
   if (!value) return;
   disconnect(); token = value; connection++; const conn = connection;
-  rememberCredential(value);
   $('connect').disabled = true; $('connect-error').textContent = '';
   $('workspace').hidden = false; $('connect-panel').hidden = true; $('disconnect').hidden = false;
   clearContext(); await loadContexts(true);
@@ -583,7 +580,7 @@ $('clear-thread').addEventListener('click',()=>{thread='';displayStart=null;rend
 $('older-matches').addEventListener('click',()=>{const count=filterMessages(state.messages,filters()).length;displayStart=Math.max(0,(displayStart ?? Math.max(0,count-200))-200);renderMessages();});
 $('newer-matches').addEventListener('click',()=>{const count=filterMessages(state.messages,filters()).length;displayStart=Math.min(Math.max(0,count-200),(displayStart ?? 0)+200);renderMessages();});
 for (const id of ['search','agent-filter','type-filter','task-filter']) $(id).addEventListener(id === 'search' ? 'input' : 'change',()=>{route=null;displayStart=null;renderTasks();renderMessages();});
-window.addEventListener('pagehide',()=>disconnect('', false));
+window.addEventListener('pagehide',()=>disconnect());
 window.addEventListener('pageshow',event=>{if(event.persisted)connect(savedCredential());});
 
 $('show-map').addEventListener('click',()=>setView('map'));
@@ -645,4 +642,3 @@ for(const [id,change] of [['sequence-previous-lanes',-1],['sequence-next-lanes',
 for(const [id,change] of [['sequence-previous-arrows',-1],['sequence-next-arrows',1]]) $(id).addEventListener('click',()=>{if(!sequenceCurrent)return;followLatest=false;sequenceOptions.arrowPage=sequenceCurrent.arrowPage+change;renderMessages();});
 setView('sequence');
 window.addEventListener('resize',()=>{if(window.innerWidth>960)closeDetails();if(view==='sequence'&&state.contextID)renderFlow(filterMessages(state.messages,filters()));});
-await connect(savedCredential());

@@ -286,46 +286,16 @@ directories, installing their MCP registration, short instructions and skill.
 Restart connected agent sessions after install or upgrade.
 
 The installer builds a standalone Comitia binary into
-`~/Library/Application Support/Comitia` and installs per-user LaunchAgents. The
-unsupported viewer prototype, its credentials and `comitia-viewer` are installed
-only with `--with-viewer`; a rerun without it removes them (credentials revoked, archived in `backups/`):
-
-| Service | Address | Purpose |
-| --- | --- | --- |
-| `com.comitia.server` | http://127.0.0.1:8080 | Durable Comitia HTTP API and `/ui/` inspector |
-| `com.comitia.viewer` | http://127.0.0.1:4174 | Optional 3D agent world, observing port 8080 |
-
-They start when the user logs in, including after restarting the Mac. `KeepAlive`
-restarts them if they exit. They do not run before login or while the machine is
-asleep. This follows Apple's [LaunchAgent lifecycle](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
+`~/Library/Application Support/Comitia` and installs a per-user LaunchAgent.
+`com.comitia.server` serves the HTTP API and [inspector](inspector.md) on
+http://127.0.0.1:8080. It starts at login, and KeepAlive restarts it after exit.
+Upgrading retires the old viewer, revokes its observer and archives its credentials.
+This follows Apple's [LaunchAgent lifecycle](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
 No administrator privileges are required. Listeners bind to localhost.
 
 ### First connection
 
-Run `comitia-viewer` to open http://127.0.0.1:4174 with a private launcher
-handoff. The launcher reads a mode-0600 key and
-passes it in a URL fragment, which the page immediately removes and exchanges
-for an eight-hour viewer session. That session stays in tab storage, scoped to
-the viewer origin and port; reloads in the same tab reconnect. Open the launcher
-again after session expiry or a viewer service restart. Opening the bare URL
-shows the demo/manual connection flow.
-
-The viewer proxy reads `credentials/viewer.json` on the server side and forwards
-its read-only credential only to the configured loopback Comitia server. The
-browser never receives that Comitia token. The observer initially reads only
-**Local agents**; the owner can explicitly grant it read access to additional
-contexts. The header selector lists those readable contexts. Automatic proxy
-requests require the authenticated viewer session; an unrelated machine-local
-HTTP caller cannot borrow the saved credential. Context listing, participant
-listing, and message replay are the only proxy operations. Host/Origin/fetch
-checks remain enforced, and Comitia checks every context read grant.
-
-The **Demo mode** button leaves live observation. **Connect local** reconnects
-within an authenticated viewer session. Without `--credential-file`, standalone
-prototypes retain manual sign-in. The embedded inspector at
-http://127.0.0.1:8080/ui/ still accepts a manually pasted credential; the read-only
-`credential.Token` in `credentials/viewer.json` can be used there for the initial
-**Local agents** context.
+Open http://127.0.0.1:8080/ui/ with a scoped session credential.
 
 The new database starts without test conversation messages. Comitia coordinates
 external agents; the service itself does not launch or run language-model agents.
@@ -335,15 +305,11 @@ Installation creates these private files and directories (credentials have mode
 
 - `data/comitia.db`: persistent SQLite database.
 - `credentials/owner.json`: initial local owner credential, valid for one year.
-- `credentials/viewer.json` (with the viewer): observer credential; its initial read grant is valid
-  for 30 days, and its session for 31 days.
-- `credentials/viewer-launch-key` (with the viewer): private launcher authentication key.
 - `local-context.json`: initial workspace/context IDs, without credentials.
-- `logs/`: server and viewer standard-output/error logs.
+- `logs/`: server standard-output/error logs.
 - `bin/comitia`: installed binary, independent of the checkout and temporary files.
-- `viewer/` (with the viewer): installed snapshot of the world prototype.
 
-Credentials expire independently of the service; the server continues running. Replacing the viewer's private credential file takes effect on subsequent requests without restarting the viewer. Restart the viewer after replacing its launcher key; restarts invalidate existing browser sessions.
+Credentials expire independently of the service.
 Use the owner credential through `COMITIA_CREDENTIAL` to delegate additional
 scoped sessions or create workspaces and contexts. Agent clients can use
 `COMITIA_SERVER_URL=http://127.0.0.1:8080` with their own session credential.
@@ -360,9 +326,9 @@ the same context, Codex/Claude MCP configs and send/read/claim acceptance, see
 ### Updating
 
 Run the installer again after pulling changes. It replaces the installed binary
-and viewer snapshot and restarts the services. Existing databases and credentials
+and restarts the service. Existing databases and credentials
 are preserved; unrelated temporary servers and databases are left alone.
-Omitted `--port` and `--viewer-port` keep the saved URLs in `service.json`
+Omitting `--port` keeps the saved URL in `service.json`
 (the server also falls back to `local-context.json` for older installs).
 Fresh/changed ports are checked before any installation files are rewritten,
 even when launchd has the old services loaded; unchanged ports are exempt only
@@ -375,7 +341,7 @@ with empty values, while using its configured database and listen arguments.
 Optional ports or an existing built binary:
 
 ```sh
-python3 scripts/install_macos_service.py --port 8080 --with-viewer --viewer-port 4174
+python3 scripts/install_macos_service.py --port 8080
 python3 scripts/install_macos_service.py --binary /absolute/path/to/comitia
 ```
 
@@ -385,28 +351,22 @@ Check status:
 
 ```sh
 launchctl print "gui/$(id -u)/com.comitia.server"
-launchctl print "gui/$(id -u)/com.comitia.viewer"
 ```
 
 Restart:
 
 ```sh
 launchctl kickstart -k "gui/$(id -u)/com.comitia.server"
-launchctl kickstart -k "gui/$(id -u)/com.comitia.viewer"
 ```
 
 Stop and disable automatic startup:
 
 ```sh
-launchctl disable "gui/$(id -u)/com.comitia.viewer"
-launchctl bootout "gui/$(id -u)/com.comitia.viewer"
 launchctl disable "gui/$(id -u)/com.comitia.server"
 launchctl bootout "gui/$(id -u)/com.comitia.server"
 ```
 
-The installer enables the services again when rerun. Plists live in
-`~/Library/LaunchAgents/com.comitia.server.plist` and
-`~/Library/LaunchAgents/com.comitia.viewer.plist`. Disabling services does not
+The installer re-enables `~/Library/LaunchAgents/com.comitia.server.plist`. Disabling it does not
 remove the data or credentials.
 For removal, run `python3 scripts/install_macos_service.py --uninstall`. It
 stops/disables the matching services, removes generated Comitia plists (including
@@ -420,8 +380,7 @@ macOS harnesses are outside the installer registry: remove only their Comitia
 MCP registration and managed instruction block, keeping other configuration.
 If `launchctl` fails, uninstall behaves the same way, keeping the plist.
 Restart agent sessions after removal. The command is repeatable and keeps
-`~/Library/Application Support/Comitia`, including data, credentials (including
-`viewer-launch-key`) and backups.
+`~/Library/Application Support/Comitia`, including data, credentials and backups.
 Apply the same separate data/credential deletion procedure described above to
 this root only after reviewing retained integration and keeping required backups.
 
@@ -430,7 +389,7 @@ this root only after reviewing retained integration and keeping required backups
 Earlier manual installation and browser observations are preserved in a
 [dated archive](history/local-service-validation-20261005.md). Current automated
 checks live in [installer tests](../scripts/test_install_linux_service.py) and
-[viewer tests](../scripts/test_world_viewer.py); they use isolated fixtures.
+[upgrade tests](../scripts/test_service_repair.py); they use isolated fixtures.
 
 ### Importing a legacy board
 
@@ -491,9 +450,9 @@ not guarantee the next write will succeed; see the
 `comitia serve` logs one startup line after binding, with its listen address,
 version, revision and database path. Enable request logs with `serve
 --log-requests` or `COMITIA_HTTP_LOG=true`; an explicit flag overrides the
-environment. Request logs contain only an allowlisted method, fixed route label
+environment. [JSON request logs](shared-server.md#rest-and-telemetry) contain an allowlisted method, fixed route label
 (`/v1/<operation>`, `/ui/` or `unknown`), status, duration in milliseconds and
-server-generated request ID. They exclude request/response bodies, credentials,
+server-generated request ID, optional trace IDs and selected mutation identifiers. They exclude request/response bodies, credentials,
 headers, query strings and arbitrary paths. Logging is off by default.
 
 The daemon closes connections whose headers take over 10 seconds or whose
@@ -512,7 +471,7 @@ message dedupe key because the outcome can be uncertain.
 ### Credential expiry and rotation
 
 Repair validates the saved expiry and authenticates the installed owner and
-existing harness/viewer credentials against the database. Each recorded context
+existing harness credentials against the database. Each recorded context
 permission is checked against effective grants without writing a message,
 including write-only credentials. Expired or revoked sessions or grants, broken
 grant ancestry, and lost recorded permissions cause an actionable error;
@@ -538,10 +497,10 @@ only while their sessions and grant ancestry remain valid. Old-owner expiry or
 `--revoke-old` ends that access; archived data remains stored in the database.
 The shared context must still accept grants, or rotation fails without publishing.
 It then creates fresh sessions and grants for installed local
-harnesses and the viewer, preserving their recorded local permissions. The new
+harnesses, preserving their recorded local permissions. The new
 owner lasts one year plus one hour; harness sessions last up to one year, with
 root grants lasting longer than harness grants. This changes session IDs: restart
-agent sessions and, on macOS, the viewer service after rotation. Child sessions
+agent sessions after rotation. Child sessions
 created for individual tasks retain their original ancestry and must be migrated
 separately; credentials with non-local grants require manual rotation.
 

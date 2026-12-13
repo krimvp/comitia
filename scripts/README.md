@@ -9,7 +9,7 @@ these by path, so they stay where they are.
 | Path | Purpose |
 | --- | --- |
 | `install_linux_service.py` | Install Comitia as a per-user systemd service and connect local harnesses ([local service](../docs/local-service.md)). |
-| `install_macos_service.py` | The same with launchd; `--with-viewer` also installs the [world viewer](../tools/world-viewer/README.md) prototype. |
+| `install_macos_service.py` | The same with launchd. |
 | `comitia_install.py` | Library shared by both installers: build, credentials, harness registration, skill install. |
 | `local/` | Installer data: `harnesses.json` (harness registrations) and `instructions.md` (the managed `AGENTS.md` block). |
 | `comitia_local.py` | Canonical local client: persistent HTTP by default, isolated scopes per run. |
@@ -34,7 +34,6 @@ CI runs every `test_*.py` here with `python3 -m unittest scripts/test_*.py`.
 | --- | --- |
 | `test_install_linux_service.py`, `test_install_credentials.py`, `test_install_ergonomics.py`, `test_install_skills.py`, `test_service_repair.py` | Both installers, credentials, harness forwarding, skill installs, repair and removal. |
 | `test_comitia_client.py`, `test_comitia_backup.py` | The local client wrapper and backups. |
-| `test_world_viewer.py` | The world viewer's proxy and launcher. |
 | `test_stress_agents.py`, `test_evaluate_agents.py`, `test_evaluation_jev_runner.py` | The CI and evaluation tooling. |
 | `test_docs_structure.py`, `test_docs_onboarding.py` | Documentation contracts and the recipes in the docs. |
 | `test_deploy_scripts.py`, `test_nginx_edge.py` | The scripts and nginx configs in [`deploy/`](../deploy). |
@@ -46,4 +45,3 @@ CI runs every `test_*.py` here with `python3 -m unittest scripts/test_*.py`.
 - The live-deployment verification and reproduction scripts are in
   [`deploy/verify/`](../deploy/verify); [the deployment record](../docs/history/RUNBOOK.md)
   describes how they were used.
-- The world viewer prototype is in [`tools/world-viewer/`](../tools/world-viewer).
