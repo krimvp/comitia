@@ -1,0 +1,20 @@
+[package]
+name = "comitia-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+clap.workspace = true
+comitia-config = { path = "../comitia-config" }
+comitia-postgres = { path = "../comitia-postgres" }
+comitia-sqlite = { path = "../comitia-sqlite" }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "comitia-rs"
+path = "src/main.rs"
