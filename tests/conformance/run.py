@@ -1,6 +1,7 @@
 """Black-box compatibility scenarios for a Comitia server and CLI binary."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.client
 import hashlib
@@ -107,6 +108,8 @@ def check_mcp(server, token, context_id):
         {"id": 4, "method": "tools/call", "params": {
             "name": "send_message", "arguments": {
                 "context_id": context_id, "body": "denied", "dedupe_key": "denied"}}},
+        {"id": 5, "method": "tools/call", "params": {
+            "name": "get_message_schema", "arguments": {"schema": "comitia.approval.v1"}}},
     ]
     stdin = "".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests)
     output = exchange(
@@ -114,13 +117,33 @@ def check_mcp(server, token, context_id):
         stdin, env={"HOME": server.home, "COMITIA_CREDENTIAL": token}, cwd=server.home,
     )
     check(token not in output, "credential in MCP response")
-    replies = [json.loads(line) for line in output.splitlines()]
+    # JSON Schema regexes contain Unicode line separators. Only LF ends a frame.
+    replies = [json.loads(line) for line in output.split("\n") if line]
     result = {r["id"]: r["result"] for r in replies}
-    check(len(replies) == 4 and result[1]["protocolVersion"] == protocol, "MCP negotiation")
+    check(len(replies) == 5 and result[1]["protocolVersion"] == protocol, "MCP negotiation")
     names = {t["name"] for t in result[2]["tools"]}
     check({"message_cursor", "send_message", "replay_messages"} <= names, "MCP tools")
     check(result[3]["structuredContent"]["result"]["sequence"] == 1, "MCP cursor")
     check(result[4]["isError"] is True, "MCP observer write")
+    check({"list_message_schemas", "get_message_schema"} <= names, "MCP schema discovery")
+    check(result[5]["structuredContent"]["result"]["id"] == "comitia.approval.v1",
+          "MCP approval contract")
+
+
+def concurrent_delivery(post, token, context_id):
+    """Retry the same operation concurrently, then check distinct concurrent appends."""
+    def append(key):
+        return post(token, "messages/append", context_id=context_id,
+                    message={"dedupe_key": key, "body": "delivery " + key})["message"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        repeated = list(pool.map(append, ["shared"] * 8))
+        check(all(m == repeated[0] for m in repeated), "concurrent duplicate delivery")
+        distinct = list(pool.map(append, [f"individual-{i}" for i in range(24)]))
+    first = repeated[0]["sequence"]
+    replay = post(token, "messages/replay", context_id=context_id, after=first - 1)["messages"]
+    check([m["sequence"] for m in replay] == list(range(first, first + 25)), "sequence gap")
+    check({m["id"] for m in replay} == {m["id"] for m in distinct + repeated}, "delivery gap")
 
 
 def upgrade(home, binary, target):
@@ -177,6 +200,15 @@ def scenario(binary, home, database=("--db", "fixture.db"), previous=None):
         post("invalid", "contexts/list", error="unauthenticated")
         post(owner, "bootstrap", error="not_found")
         post(owner, "contexts/list", unknown=True, error="invalid")
+        post(None, "messages/schemas/list", error="unauthenticated")
+        post(owner, "messages/schemas/get", schema="unknown", error="not_found")
+        post(owner, "messages/schemas/list", unknown=True, error="invalid")
+        descriptors = post(owner, "messages/schemas/list")["message_schemas"]
+        contract = Path(__file__).resolve().parents[2] / "crates/comitia-service/builtins.json"
+        check(descriptors == json.loads(contract.read_text()), "built-in schema descriptor drift")
+        for descriptor in descriptors:
+            detail = post(owner, "messages/schemas/get", schema=descriptor["id"])
+            check(detail["message_schema"] == descriptor, "schema lookup mismatch")
         workspace = post(owner, "workspaces/create", name="pilot")["workspace"]["id"]
 
         def create(name):
@@ -258,6 +290,7 @@ def scenario(binary, home, database=("--db", "fixture.db"), previous=None):
         post(owner, "sessions/revoke", session_id=session)
         post(human, "contexts/get", context_id=one, error="unauthenticated")
         server.cli(human, "replay", "--context-id", one, exit_code=3)
+        concurrent_delivery(post, owner, two)
 
 
 if __name__ == "__main__":

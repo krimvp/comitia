@@ -113,6 +113,20 @@ const TOOLS: &[Tool] = &[
         "after_id limit",
     ),
     tool(
+        "list_message_schemas",
+        "messages/schemas/list",
+        "List message contracts with payload schemas, requirements and examples.",
+        "",
+        "",
+    ),
+    tool(
+        "get_message_schema",
+        "messages/schemas/get",
+        "Read one versioned message contract. Task events are server-generated.",
+        "schema",
+        "",
+    ),
+    tool(
         "get_message",
         "messages/get",
         "Read one message.",

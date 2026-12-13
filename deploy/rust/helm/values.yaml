@@ -10,3 +10,7 @@ identityPolicy: false
 # Required. Allow only specific PostgreSQL address ranges.
 databaseCIDRs: []
 databasePort: 5432
+# Optional HTTPS OTLP/HTTP traces and metrics. Set host and ranges together.
+collectorHost: ""
+collectorPort: 4318
+collectorCIDRs: []

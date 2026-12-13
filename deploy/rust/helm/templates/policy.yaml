@@ -32,3 +32,12 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ int .Values.databasePort }}}
+    {{- if .Values.collectorHost }}
+    - to:
+        {{- range .Values.collectorCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ int .Values.collectorPort }}}
+    {{- end }}

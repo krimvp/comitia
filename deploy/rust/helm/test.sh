@@ -9,7 +9,8 @@ image="registry.example.org/comitia@sha256:$(printf 'a%.0s' {1..64})"
 flags=(--set "image=$image" --set 'databaseCIDRs[0]=192.0.2.17/32')
 helm lint . --strict "${flags[@]}"
 helm template pilot . "${flags[@]}" >"$scratch/default"
-helm template pilot . "${flags[@]}" --set identityPolicy=true --set databaseCA=true >"$scratch/full"
+helm template pilot . "${flags[@]}" --set identityPolicy=true --set databaseCA=true \
+  --set collectorHost=otel.example.org --set 'collectorCIDRs[0]=192.0.2.21/32' >"$scratch/full"
 assert_render() {
     grep -Fq -- "$2" "$scratch/$1" || { echo "Missing template output $2" >&2; exit 1; }
 }
@@ -21,9 +22,15 @@ assert_render default 'scheme: HTTPS, port: 8443, path: /readyz'
 assert_render full 'install -m 0400 /source/ca.crt /runtime/ca.crt'
 assert_render full 'install -m 0400 /source/identity.toml /runtime/identity.toml'
 assert_render full '--identity-policy'
+assert_render full 'https://otel.example.org:4318'
+assert_render full 'OTEL_METRICS_EXPORTER'
+assert_render full 'cidr: "192.0.2.21/32"'
+assert_render full 'protocol: TCP, port: 4318'
+assert_render default 'limit_req_status 429;'
+assert_render default 'limit_conn clients 16;'
 test "$(grep -c 'readOnlyRootFilesystem: true' "$scratch/default")" = 3
 test "$(grep -c 'automountServiceAccountToken: false' "$scratch/default")" = 2
-if grep -Eq 'identity.toml|ca.crt|kind: (Secret|Job)|containerPort: 8390|hostNetwork:|hostPort:' "$scratch/default"; then
+if grep -Eq 'OTEL_|4318|identity.toml|ca.crt|kind: (Secret|Job)|containerPort: 8390|hostNetwork:|hostPort:' "$scratch/default"; then
     echo "Unexpected mount, credentials, migration or public listener" >&2
     exit 1
 fi
@@ -40,6 +47,11 @@ reject "${flags[@]}" --set proxyImage=nginx:stable
 reject "${flags[@]}" --set 'databaseCIDRs[0]=0.0.0.0/0'
 reject "${flags[@]}" --set databasePort=65536
 reject "${flags[@]}" --set runtimeSecret=comitia-tls
+reject "${flags[@]}" --set collectorHost=otel.example.org
+reject "${flags[@]}" --set 'collectorCIDRs[0]=192.0.2.21/32'
+reject "${flags[@]}" --set collectorHost=otel.example.org --set 'collectorCIDRs[0]=0.0.0.0/0'
+reject "${flags[@]}" --set collectorHost=token@otel.example.org --set 'collectorCIDRs[0]=192.0.2.21/32'
+reject "${flags[@]}" --set collectorPort=65536
 echo 'Helm rendering and negative checks passed'
 if [[ "${TEST_PROXY:-0}" == 1 ]]; then
     proxy=$(awk '/^proxyImage: /{print $2}' values.yaml)

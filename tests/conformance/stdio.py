@@ -14,7 +14,7 @@ def exchange(command, frames, **kwargs):
         timer.start()
         try:
             replies = []
-            for line in frames.splitlines():
+            for line in frames.split("\n"):
                 if not line:
                     continue
                 request = json.loads(line)

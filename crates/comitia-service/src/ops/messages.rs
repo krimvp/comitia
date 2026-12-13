@@ -620,3 +620,30 @@ pub(super) async fn replay(db: &mut Db, a: &Actor, q: Replay) -> Result<Value> {
         Ok(json!({"messages":messages}))
     }
 }
+
+// The conformance corpus checks these descriptors against the supported Go
+// server. They describe the built-ins without accepting client registrations.
+static BUILTINS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../builtins.json")).expect("checked message descriptors")
+});
+
+pub(super) fn discover(route: &str, body: Value) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Lookup {
+        schema: String,
+    }
+
+    if route == "messages/schemas/list" {
+        if body != json!({}) {
+            return Err(Error::Invalid);
+        }
+        return Ok(json!({"message_schemas": *BUILTINS}));
+    }
+    let Lookup { schema } = decode(body)?;
+    let descriptor = BUILTINS
+        .iter()
+        .find(|m| m["id"] == schema)
+        .ok_or(Error::NotFound)?;
+    Ok(json!({"message_schema": descriptor}))
+}

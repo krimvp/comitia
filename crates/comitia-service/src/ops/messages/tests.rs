@@ -214,3 +214,23 @@ async fn correlated_messages_use_authorized_sessions_and_recover_after_deadline(
         Err(Error::Invalid)
     );
 }
+
+#[test]
+fn discovered_examples_match_the_client_payload_validators() {
+    assert_eq!(BUILTINS.len(), 17);
+    for descriptor in BUILTINS.iter() {
+        let examples = descriptor["examples"].as_array().unwrap();
+        assert!(!examples.is_empty());
+        for example in examples {
+            let env: Envelope = serde_json::from_value(example["envelope"].clone()).unwrap();
+            assert_eq!(env.schema, descriptor["id"]);
+            let body = example["body"].as_str().unwrap_or_default();
+            assert_eq!(
+                protocol::validate(&env, body).is_ok(),
+                env.schema != TASK_EVENT,
+                "{}",
+                env.schema
+            );
+        }
+    }
+}

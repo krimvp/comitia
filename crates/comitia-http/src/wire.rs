@@ -16,6 +16,8 @@ pub(crate) fn route(name: &str) -> Option<&'static str> {
         "server_info",
         "instances/list",
         "instances/resume",
+        "messages/schemas/list",
+        "messages/schemas/get",
         "messages/wait",
         "references/add",
         "references/list",

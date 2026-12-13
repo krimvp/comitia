@@ -53,6 +53,12 @@ spec:
       containers:
         - name: comitia
           image: {{ .Values.image | quote }}
+          {{- if .Values.collectorHost }}
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ printf "https://%s:%d" .Values.collectorHost (int .Values.collectorPort) | quote }}
+            - {name: OTEL_METRICS_EXPORTER, value: "otlp"}
+          {{- end }}
           args:
             - --production
             - "true"

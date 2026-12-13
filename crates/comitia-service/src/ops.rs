@@ -69,6 +69,7 @@ pub async fn dispatch(db: &mut Db, a: &Actor, route: &str, body: Value) -> Resul
     match route {
         "messages/append" => messages::append(db, a, decode(body)?).await,
         "messages/get" => messages::get(db, a, decode(body)?).await,
+        "messages/schemas/list" | "messages/schemas/get" => messages::discover(route, body),
         "messages/replay" => messages::replay(db, a, decode(body)?).await,
         "messages/cursor" => messages::cursor(db, a, decode(body)?).await,
         "messages/ack" => messages::ack(db, a, decode(body)?).await,

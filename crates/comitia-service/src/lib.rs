@@ -147,7 +147,9 @@ impl Service {
         }
         let write = !matches!(
             route,
-            "contexts/list"
+            "messages/schemas/list"
+                | "messages/schemas/get"
+                | "contexts/list"
                 | "contexts/get"
                 | "contexts/access"
                 | "contexts/children"
@@ -206,7 +208,12 @@ impl Service {
                 if body != json!({}) {
                     return Err(Error::Invalid);
                 }
-                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18","features":["agent_instances","task_status","wait_messages","presence"]}})
+                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18","features":[
+                    "agent_instances","child_contexts","context_archive","task_status","approvals",
+                    "instance_claims","task_mutation_receipts","task_claim_recovery","task_result_fencing",
+                    "message_schema_discovery","durable_requests","merge_certificates","wait_messages",
+                    "delegated_sessions","presence","context_references","conversation_roles"
+                ]}})
             }
             "instances/list" => presence::list(&mut db, &a, body).await?,
             "instances/resume" => presence::resume(&mut db, &a, body).await?,

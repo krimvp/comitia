@@ -19,6 +19,19 @@ Use Helm 3 and a Linux Kubernetes 1.25+ cluster with IPv4, a dedicated namespace
 
 Only the init container mounts the runtime Secret. It reads group-readable projections via the pod's fsGroup and copies each file with mode 0400 as UID 65532 into a memory volume. The daemon mounts that copy read-only. Only the proxy mounts the TLS Secret. Rotate either Secret by updating its versioned name in values (`runtimeSecret` or `tlsSecret`) and upgrading to replace the pod. Editing a Secret in place does not restart the pod.
 
+## Traffic and telemetry
+
+The proxy allows 16 simultaneous requests per source IP and 30 requests per second with a burst of 60. Excess requests return HTTP 429. Long polls use an active request slot. Review these limits if a proxy or NAT shares a single source address across clients. The sidecar ignores forwarded addresses for rate limiting.
+
+To export traces and metrics, provide a trusted OTLP/HTTP collector with an HTTPS certificate trusted by the runtime. Allow only the actual collector addresses. The daemon appends `/v1/traces` and `/v1/metrics`. Check export at the collector after a synthetic call. Service readiness does not depend on export.
+
+```yaml
+collectorHost: otel.example.org
+collectorPort: 4318
+collectorCIDRs:
+  - 192.0.2.21/32
+```
+
 ## Install and verify
 
 Save a private environment values file such as `pilot.yaml`. Replace the digest placeholder and documentation address with approved values. Set `databasePort` if PostgreSQL uses a port other than 5432. The chart rejects missing database ranges, default routes and images without digests.
