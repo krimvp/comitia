@@ -216,6 +216,20 @@ impl Message {
     }
 }
 
+pub(crate) async fn sequence(db: &mut Db, actor: &Actor, cid: &str) -> Result<Value> {
+    require(db, actor, cid, READ).await?;
+    let latest = db
+        .one(
+            "SELECT seq,created_at FROM messages WHERE context_id=$1 ORDER BY seq DESC LIMIT 1",
+            &[cid],
+        )
+        .await?;
+    match latest {
+        Some(row) => Ok(json!({"sequence":row.num(0)?,"created_at":row.text(1)?})),
+        None => Ok(json!({"sequence":0})),
+    }
+}
+
 async fn tail(db: &mut Db, cid: &str) -> Result<i64> {
     db.one(
         "SELECT COALESCE(MAX(seq),0) FROM messages WHERE context_id=$1",

@@ -27,6 +27,7 @@ pub(crate) fn route(name: &str) -> Option<&'static str> {
         "contexts/create",
         "contexts/create-child",
         "contexts/get",
+        "contexts/changes",
         "contexts/list",
         "contexts/children",
         "contexts/access",

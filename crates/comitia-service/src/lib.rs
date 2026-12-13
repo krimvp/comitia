@@ -1,11 +1,12 @@
 //! All adapters enter through Service::call. Authorization and mutation share
-//! one database transaction. A wait starts a new read on every poll.
+//! one database transaction. A wait rechecks access with each new snapshot.
 mod auth;
 mod ops;
 mod presence;
 mod records;
 pub mod review;
 mod status;
+mod wait;
 pub use comitia_storage::{Db, Error, Result, Row, Store, now, parse_time, timestamp};
 use rand::{RngCore, rngs::OsRng};
 use serde::de::DeserializeOwned;
@@ -31,10 +32,11 @@ pub struct Service(
     Store,
     Option<std::sync::Arc<comitia_identity::Verifier>>,
     std::sync::Arc<std::sync::Mutex<status::Writes>>,
+    std::sync::Arc<comitia_storage::Changes>,
 );
 impl Service {
     pub fn new(store: Store) -> Self {
-        Self(store, None, Default::default())
+        Self(store, None, Default::default(), Default::default())
     }
 
     pub fn with_identity(mut self, verifier: comitia_identity::Verifier) -> Self {
@@ -145,32 +147,13 @@ impl Service {
         db.commit().await
     }
 
-    pub async fn call(&self, raw: &str, route: &str, mut body: Value) -> Result<Value> {
+    pub async fn call(&self, raw: &str, route: &str, body: Value) -> Result<Value> {
         if !body.is_object() {
             return Err(Error::Invalid);
         }
-        if route != "messages/wait" {
-            return self.once(raw, route, body).await;
-        }
-        let timeout = match body.as_object_mut().unwrap().remove("timeout_seconds") {
-            Some(t) => t.as_f64().filter(|v| *v >= 0.0).ok_or(Error::Invalid)?,
-            None => 30.,
-        };
-        let until = tokio::time::Instant::now() + Duration::from_secs_f64(timeout.min(60.0));
-        loop {
-            let response = self.once(raw, "messages/replay", body.clone()).await?;
-            if !response["messages"]
-                .as_array()
-                .or_else(|| response["page"]["messages"].as_array())
-                .is_some_and(Vec::is_empty)
-                || tokio::time::Instant::now() >= until
-            {
-                return Ok(response);
-            }
-            tokio::time::sleep_until(
-                until.min(tokio::time::Instant::now() + Duration::from_millis(250)),
-            )
-            .await;
+        match route {
+            "contexts/changes" | "messages/wait" => self.wait(raw, route, body).await,
+            _ => self.once(raw, route, body).await,
         }
     }
 
@@ -184,6 +167,7 @@ impl Service {
                 | "messages/schemas/get"
                 | "contexts/list"
                 | "contexts/get"
+                | "contexts/changes"
                 | "contexts/access"
                 | "contexts/children"
                 | "messages/get"
@@ -277,11 +261,12 @@ impl Service {
                             "dirty":option_env!("COMITIA_BUILD_DIRTY").unwrap_or("unknown")},"features":[
                     "agent_instances","default_agent_instance","child_contexts","context_archive","task_status","approvals",
                     "instance_claims","task_mutation_receipts","task_claim_recovery","task_result_fencing",
-                    "message_schema_discovery","durable_requests","merge_certificates","wait_messages",
+                    "message_schema_discovery","durable_requests","merge_certificates","wait_messages","context_changes",
                     "context_tools","grant_tools","build_provenance","replay_filters","strict_recipients",
                     "storage_status","delegated_sessions","presence","context_references","conversation_roles","federated_directory"
                 ]}})
             }
+            "contexts/changes" => ops::messages::sequence(&mut db, &a, &cid).await?,
             "instances/list" => presence::list(&mut db, &a, body).await?,
             "instances/resume" => presence::resume(&mut db, &a, body).await?,
             "audit/list" => records::list(&mut db, &a, body).await?,
@@ -293,6 +278,7 @@ impl Service {
             }
             _ => auth::dispatch(&mut db, &a, route, body).await?,
         };
+        let mut changed_bucket = None;
         if write {
             let cid = response["context"]["id"]
                 .as_str()
@@ -327,6 +313,9 @@ impl Service {
                 cid
             };
             records::audit(&mut db, &a.sid, route, cid, subject, federated).await?;
+            if route == "messages/append" || route.starts_with("tasks/") {
+                changed_bucket = Some(wait::bucket(cid));
+            }
             if route == "sessions/delegate" {
                 for grant in response["grants"].as_array().ok_or(Error::Internal)? {
                     records::audit(
@@ -345,6 +334,10 @@ impl Service {
             return Err(Error::Unauthenticated);
         }
         db.commit().await?;
+        // Revocation can affect readers of any child conversation.
+        if changed_bucket.is_some() || matches!(route, "sessions/revoke" | "grants/revoke") {
+            self.3.publish(&self.0, changed_bucket).await;
+        }
         Ok(response)
     }
 }

@@ -11,6 +11,9 @@ serde.workspace = true
 serde_json.workspace = true
 rand.workspace = true
 axum.workspace = true
+futures-util = "0.3"
+base64 = "0.22"
+ring = "0.17"
 reqwest.workspace = true
 tokio.workspace = true
 

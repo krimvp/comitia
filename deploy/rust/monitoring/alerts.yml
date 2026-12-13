@@ -37,8 +37,8 @@ groups:
       - alert: ComitiaSlowRequests
         expr: |
           (
-            sum by (comitia_operation) (rate(http_server_request_duration_seconds_sum{job="comitia",comitia_operation!~"messages/wait|mcp|inspector|healthz|readyz|auth/.*"}[5m]))
-            / sum by (comitia_operation) (rate(http_server_request_duration_seconds_count{job="comitia",comitia_operation!~"messages/wait|mcp|inspector|healthz|readyz|auth/.*"}[5m]))
+            sum by (comitia_operation) (rate(http_server_request_duration_seconds_sum{job="comitia",comitia_operation!~"messages/wait|contexts/changes|mcp|inspector|healthz|readyz|auth/.*"}[5m]))
+            / sum by (comitia_operation) (rate(http_server_request_duration_seconds_count{job="comitia",comitia_operation!~"messages/wait|contexts/changes|mcp|inspector|healthz|readyz|auth/.*"}[5m]))
           ) > 1
           and sum by (comitia_operation) (increase(http_server_request_duration_seconds_count{job="comitia"}[5m])) >= 20
         for: 10m

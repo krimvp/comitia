@@ -64,6 +64,7 @@ jobs:
           python3 crates/comitia-http/test_redaction.py --binary target/debug/comitia-rs
           python3 tests/migration/native.py --binary target/debug/comitia-rs
           python3 tests/conformance/identity.py --binary target/debug/comitia-rs
+          bash scripts/check.sh mcp
           python3 deploy/rust/test_deploy.py
           python3 deploy/rust/test_quickstart.py
           python3 -m unittest scripts/test_*.py
@@ -76,7 +77,7 @@ jobs:
           npm audit --prefix pkg/httpapi/ui-tests/browser --audit-level=high
           pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install --with-deps chromium
           node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
-          node --test crates/comitia-http/inspector.test.mjs
+          node --test crates/comitia-http/inspector.test.mjs crates/comitia-http/mcp-app.test.mjs
           COMITIA_BROWSER_REQUIRED=1 COMITIA_BINARY="$PWD/target/debug/comitia" node --test pkg/httpapi/ui-tests/browser/*.test.mjs
       - name: Validate the Kubernetes chart
         run: |

@@ -30,7 +30,16 @@ case "${1:-core}" in
     site/browser/node_modules/.bin/playwright install chromium
     COMITIA_BROWSER_REQUIRED=1 COMITIA_BINARY="${CARGO_TARGET_DIR:-$PWD/target}/debug/comitia" \
       node --test pkg/httpapi/ui-tests/browser/*.test.mjs
+    node --test crates/comitia-http/mcp-app.test.mjs
     node --test site/browser/*.test.mjs
+    ;;
+  mcp)
+    cargo build --locked -p comitia-cli
+    export COMITIA_BINARY="${CARGO_TARGET_DIR:-$PWD/target}/debug/comitia-rs"
+    python3 tests/conformance/push.py --binary "$COMITIA_BINARY"
+    python3 crates/comitia-http/test_extensions.py --binary "$COMITIA_BINARY"
+    python3 deploy/rust/wake/test_wake.py
+    python3 deploy/rust/events/test_events.py
     ;;
   storage)
     cargo build --locked -p comitia-cli
@@ -40,7 +49,7 @@ case "${1:-core}" in
     python3 crates/comitia-postgres/test_postgres.py
     ;;
   *)
-    echo 'Usage: bash scripts/check.sh [docs|core|browser|storage|screenshots]' >&2
+    echo 'Usage: bash scripts/check.sh [docs|core|browser|mcp|storage|screenshots]' >&2
     exit 2
     ;;
 esac

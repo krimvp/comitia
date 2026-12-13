@@ -8,7 +8,16 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 
+mod extensions;
+mod protocol;
+mod resources;
 mod sessions;
+mod stdio;
+mod subscriptions;
+pub(super) use protocol::http;
+use protocol::{VERSIONS, response};
+pub(super) use stdio::run;
+pub(super) use subscriptions::{inspector_stream, shutdown};
 
 pub(super) const PROTOCOL: &str = "2025-06-18";
 
@@ -429,55 +438,83 @@ enum Endpoint<'a> {
     Http(&'a comitia_service::Service, &'a str),
 }
 
-pub(super) async fn http(
-    service: &comitia_service::Service,
-    token: &str,
-    bytes: &[u8],
-) -> Result<Option<Value>, Error> {
-    // Authenticate even discovery and notifications. Tool calls then check
-    // credentials again in the transaction that owns their data.
-    service.call(token, "server_info", json!({})).await?;
-    Ok(frame(Endpoint::Http(service, token), bytes, None).await)
+impl Endpoint<'_> {
+    async fn call(&self, route: &str, body: Value) -> Result<Value, Error> {
+        match self {
+            Self::Stdio(remote) => remote.call(route, body).await,
+            Self::Http(service, token) => service.call(token, route, body).await,
+        }
+    }
 }
 
-async fn frame(endpoint: Endpoint<'_>, bytes: &[u8], defaults: Option<&Value>) -> Option<Value> {
+async fn frame(
+    endpoint: Endpoint<'_>,
+    input: &Value,
+    defaults: Option<&Value>,
+    modern: bool,
+) -> Option<Value> {
     let tools = || {
         TOOLS.iter().filter(|tool| {
             matches!(endpoint, Endpoint::Stdio(_)) || tool.name != "delegate_session"
         })
     };
-    let Ok(input) = wire::decode(bytes) else {
-        return Some(failure(&Value::Null, -32700, "parse error"));
-    };
     let id = &input["id"];
-    if input["jsonrpc"] != "2.0" || !input["method"].is_string() {
-        if input["jsonrpc"] == "2.0"
-            && (input.get("result").is_some() || input.get("error").is_some())
-        {
-            return None;
-        }
-        return Some(failure(&Value::Null, -32600, "invalid request"));
-    }
-    input.get("id")?; // Notifications have no reply and cannot dispatch writes.
-    if !(id.is_string() || id.is_i64() || id.is_u64()) {
-        return Some(failure(&Value::Null, -32600, "invalid request"));
-    }
+    input.get("id")?; // A notification never dispatches a tool.
     let params = &input["params"];
-    let result = match input["method"].as_str()? {
-        "ping" => json!({}),
-        "initialize" | "server/discover" => {
-            let mut capabilities = json!({"capabilities":{"tools":{}},"serverInfo":{"name":"comitia","version":env!("CARGO_PKG_VERSION")}});
-            if input["method"] == "initialize" {
-                if params["protocolVersion"].as_str().is_none_or(str::is_empty) {
-                    return Some(failure(id, -32602, "invalid params"));
+    let method = input["method"].as_str()?;
+    if modern && let Some(result) = extensions::dispatch(&endpoint, input).await {
+        return Some(match result {
+            Ok(value) => response(id, value, true),
+            Err((code, message)) => {
+                let mut reply = failure(id, code, message);
+                if code == -32021 {
+                    reply["error"]["data"] = extensions::required(params);
                 }
-                capabilities["protocolVersion"] = json!(PROTOCOL);
-            } else {
-                capabilities["supportedVersions"] = json!([PROTOCOL]);
+                reply
             }
-            capabilities
+        });
+    }
+    let mut result = match method {
+        "ping" => json!({}),
+        "initialize" if !modern => {
+            let Some(version) = params["protocolVersion"].as_str().filter(|v| !v.is_empty()) else {
+                return Some(failure(id, -32602, "invalid params"));
+            };
+            let version = if version == VERSIONS[1] {
+                version
+            } else {
+                PROTOCOL
+            };
+            json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{}},
+                "serverInfo":protocol::server_info()})
         }
-        "tools/list" => json!({"tools":tools().map(Tool::describe).collect::<Vec<_>>()}),
+        "server/discover" => {
+            let mut capabilities = json!({"tools":{},"resources":{"subscribe":true}});
+            if modern {
+                extensions::advertise(&mut capabilities);
+            }
+            json!({"supportedVersions":VERSIONS,"capabilities":capabilities,"serverInfo":protocol::server_info()})
+        }
+        "resources/list" | "resources/templates/list" | "resources/read" => {
+            match resources::request(&endpoint, method, params, modern).await {
+                Ok(result) => result,
+                Err(Error::Invalid) => return Some(failure(id, -32602, "invalid params")),
+                Err(_) => {
+                    return Some(failure(
+                        id,
+                        if modern { -32602 } else { -32002 },
+                        "resource unavailable",
+                    ));
+                }
+            }
+        }
+        "tools/list" => {
+            let mut entries = tools().map(Tool::describe).collect::<Vec<_>>();
+            if modern {
+                extensions::tools(params, &mut entries);
+            }
+            json!({"tools":entries})
+        }
         "tools/call" => {
             let Some(tool) = tools().find(|t| t.name == params["name"]) else {
                 return Some(failure(id, -32602, "unknown tool"));
@@ -505,48 +542,20 @@ async fn frame(endpoint: Endpoint<'_>, bytes: &[u8], defaults: Option<&Value>) -
         }
         _ => return Some(failure(id, -32601, "method not found")),
     };
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
-}
-
-pub(super) async fn run(
-    remote: &Remote<'_>,
-    mut input: impl AsyncBufRead + Unpin,
-    mut output: impl AsyncWrite + Unpin,
-    defaults: Option<Value>,
-) -> io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let size = (&mut input)
-            .take((wire::MAX_BODY + 1) as u64)
-            .read_until(b'\n', &mut line)
-            .await?;
-        if size == 0 {
-            return Ok(());
-        }
-        let reply = if size > wire::MAX_BODY {
-            while !line.ends_with(b"\n") {
-                line.clear();
-                if (&mut input)
-                    .take(wire::MAX_BODY as u64)
-                    .read_until(b'\n', &mut line)
-                    .await?
-                    == 0
-                {
-                    break;
-                }
-            }
-            Some(failure(&Value::Null, -32600, "frame too large"))
-        } else {
-            frame(Endpoint::Stdio(remote), &line, defaults.as_ref()).await
-        };
-        if let Some(response) = reply {
-            let mut encoded = response.to_string();
-            encoded.push('\n');
-            output.write_all(encoded.as_bytes()).await?;
-            output.flush().await?;
-        }
+    if modern
+        && matches!(
+            method,
+            "server/discover"
+                | "tools/list"
+                | "resources/read"
+                | "resources/list"
+                | "resources/templates/list"
+        )
+    {
+        result["ttlMs"] = json!(0);
+        result["cacheScope"] = json!("private");
     }
+    Some(response(id, result, modern))
 }
 
 pub async fn mcp(server_url: &str, token: &str) -> Result<(), &'static str> {

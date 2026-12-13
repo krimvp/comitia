@@ -12,6 +12,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import sys
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2] / "tests/conformance"))
+from run import Server
+from push import event as read_event, request, rpc, META
 
 
 @contextmanager
@@ -81,11 +86,21 @@ def exercise(binary, home):
                             "baggage": "tid=" + marker,
                         })
                         response = client.getresponse()
-                        response.read()
+                        payload=json.loads(response.read())
+                        if route == "workspaces/create":
+                            wid=payload["workspace"]["ID"]
                         if response.status != status:
                             raise RuntimeError("unexpected HTTP response")
                     finally:
                         client.close()
+                server=Server(binary,home,int(match[1]))
+                cid=server.post(owner,"contexts/create",create_context={"workspace_id":wid,"name":marker})["context"]["id"]
+                listen=rpc("subscriptions/listen",marker, _meta=META | {"comitia.dev/reconnect":True},
+                           notifications={"resourceSubscriptions":[f"comitia://contexts/{cid}/messages"]})
+                with request(server,owner,listen) as stream:
+                    assert read_event(stream)["method"] == "notifications/subscriptions/acknowledged"
+                    server.post(owner,"messages/append",context_id=cid,message={"body":marker,"dedupe_key":marker})
+                    assert read_event(stream)["method"] == "notifications/resources/updated"
             finally:
                 proc.terminate()
                 try:
@@ -101,11 +116,15 @@ def exercise(binary, home):
     metrics = b"".join(signals["/v1/metrics"])
     if b"service.instance.id" not in traces or b"service.instance.id" not in metrics:
         raise RuntimeError("missing replica identity")
+    for metric in (b"comitia.subscription.active", b"comitia.subscription.reconnects",
+                   b"comitia.subscription.dispatch.duration",b"comitia.subscription.coalesced"):
+        if metric not in metrics:
+            raise RuntimeError("missing subscription telemetry")
     for data in [stdout, log.read_bytes(), traces, metrics]:
-        if owner.encode() in data or marker.encode() in data:
+        if any(value.encode() in data for value in (owner,marker,cid)):
             raise RuntimeError("private request data found in diagnostics")
     events = [json.loads(line) for line in log.read_bytes().splitlines() if line.startswith(b"{")]
-    if [event["status"] for event in events] != [200, 404]:
+    if [event["status"] for event in events] != [200, 404, 200, 200, 200]:
         raise RuntimeError("missing request completion event")
     for event in events:
         request_id = event["request_id"].encode()

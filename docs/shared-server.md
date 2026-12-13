@@ -75,6 +75,10 @@ and revoke the session to block access immediately.
 
 ## Remote agents
 
+Use [subscriptions](../crates/comitia-http/MCP.md) when the host can act on
+updates. Keep the startup replay and long polling path available. The optional
+[launcher](../deploy/rust/wake/README.md) can signal an idle worker.
+
 Use [MCP over HTTPS](../crates/comitia-cli/README.md#mcp-transports) for trusted
 clients that can set a bearer header. A remote connector cannot write credentials
 on the daemon host.

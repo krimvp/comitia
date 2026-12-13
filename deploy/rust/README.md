@@ -139,7 +139,7 @@ Set these shell variables for the commands below.
 
 ```sh
 root=/opt/comitia
-version=0.1.0-alpha.7
+version=0.1.0-alpha.8
 key=/etc/comitia/release-public.pem
 ```
 

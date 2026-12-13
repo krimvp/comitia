@@ -250,6 +250,60 @@ impl Request {
     }
 }
 
+/// Only fixed metric names. Never label these with credentials or resource IDs.
+pub struct Subscription {
+    active: opentelemetry::metrics::UpDownCounter<i64>,
+    delay: Histogram<f64>,
+    coalesced: opentelemetry::metrics::Counter<u64>,
+}
+
+impl Telemetry {
+    pub fn subscription(&self, reconnect: bool) -> Option<Subscription> {
+        let meter = self.metrics.as_ref()?.0.meter(COMPONENT);
+        let active = meter
+            .i64_up_down_counter("comitia.subscription.active")
+            .build();
+        active.add(1, &[]);
+        if reconnect {
+            meter
+                .u64_counter("comitia.subscription.reconnects")
+                .build()
+                .add(1, &[]);
+        }
+        Some(Subscription {
+            active,
+            delay: meter
+                .f64_histogram("comitia.subscription.dispatch.duration")
+                .with_unit("s")
+                .build(),
+            coalesced: meter.u64_counter("comitia.subscription.coalesced").build(),
+        })
+    }
+
+    pub fn refused_subscription(&self) {
+        if let Some((provider, _)) = &self.metrics {
+            provider
+                .meter(COMPONENT)
+                .u64_counter("comitia.subscription.refused")
+                .build()
+                .add(1, &[]);
+        }
+    }
+}
+
+impl Subscription {
+    pub fn dispatched(&self, delay: Duration, skipped: u64) {
+        self.delay.record(delay.as_secs_f64(), &[]);
+        self.coalesced.add(skipped, &[]);
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.active.add(-1, &[]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

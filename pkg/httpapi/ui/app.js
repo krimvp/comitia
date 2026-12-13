@@ -1,3 +1,4 @@
+import {liveFeed} from './live.mjs';
 import {browserLogin} from './login.mjs';
 import {conversationActions} from './actions.mjs';
 import {taskMarker, taskEvent} from './task-outcomes.mjs';
@@ -77,8 +78,17 @@ let participants = [], tasks = [], instances = [], selected = '', thread = '', p
 // Hidden tabs do not poll; consecutive failed syncs back off.
 function schedule(generation) {
   clearTimeout(timer);
-  if (!paused && token && !document.hidden) timer = setTimeout(() => sync(generation), pollDelay(failures));
+  if (paused || !token || document.hidden) { feed.stop(); return; }
+  if (supportsLive && !failures) feed.start(token, state.contextID, () => state.after);
+  const delay = pendingRefresh ? 50 : feed.connected() && !failures ? 15000 : pollDelay(failures);
+  pendingRefresh = false;
+  timer = setTimeout(() => sync(generation), delay);
 }
+let supportsLive = false, pendingRefresh = false;
+const feed = liveFeed(apiBase, () => {
+  if (busy) pendingRefresh = true;
+  else if (!paused && !document.hidden) sync();
+});
 let instancesUnavailable = false;
 let detailReturn = null, detailScroll = 0;
 let followLatest = true;
@@ -131,6 +141,7 @@ async function request(path, body, signal = controller.signal) {
     const error = new Error(response.status === 401 ? 'Session expired or invalid. Connect with a valid credential.' : response.status === 403 ? 'Read access is no longer available. Connect with an authorized credential.' : `Request failed (${response.status}). Retry to continue.`);
     error.status = response.status; throw error;
   }
+  if (path === 'contexts/get' && !signal.aborted) supportsLive = response.headers?.get?.('x-comitia-updates') === 'sse';
   try { return normalizeResponse(await response.json()); } catch { throw new Error('Invalid server response. Retry to continue.'); }
   } catch (error) {
     if (timedOut) throw new Error('Request timed out. Retry to continue.');
@@ -146,7 +157,7 @@ function instanceLabel(message) {
 function disconnect(message = '') {
   actions.reset();
   closeDetails(false); $('selection-status').textContent = '';
-  connection++; controller.abort(); controller = new AbortController(); clearTimeout(timer);
+  connection++; feed.stop(); supportsLive = pendingRefresh = false; controller.abort(); controller = new AbortController(); clearTimeout(timer);
   token = ''; state.reset(); history.reset(); displayStart = null; contexts = []; contextsAfter = ''; contextsBusy = false; children = new Map(); truncated = new Set(); taskTitles = new Map();
   participants = []; tasks = []; resetDiscovery(); instances = []; instancesUnavailable = false; selected = ''; thread = ''; route = null; connectionPage = 0; busy = false; failures = 0;
   $('credential').value = ''; $('connect-error').textContent = message;
@@ -253,7 +264,7 @@ function clearContext() {
   actions.reset();
   closeDetails(false); $('selection-status').textContent = '';
   sequenceOptions = {}; sequenceFilterKey = '';
-  controller.abort(); controller = new AbortController(); clearTimeout(timer); state.reset(); history.reset();
+  feed.stop(); supportsLive = pendingRefresh = false; controller.abort(); controller = new AbortController(); clearTimeout(timer); state.reset(); history.reset();
   participants = []; tasks = []; resetDiscovery(); instances = []; instancesUnavailable = false; selected = ''; thread = ''; route = null; connectionPage = 0; busy = false; failures = 0;
   $('context-title').textContent = 'Choose a context'; $('context-meta').textContent = '';
   $('workspace-label').textContent = 'WORK CONTEXT'; $('sync-status').textContent = 'No context selected';
@@ -268,7 +279,7 @@ async function openContext(id, after = 0, navigate = false) {
   followLatest = true;
   closeDetails(false); $('selection-status').textContent = '';
   sequenceOptions = {}; sequenceFilterKey = '';
-  controller.abort(); controller = new AbortController(); clearTimeout(timer);
+  feed.stop(); supportsLive = pendingRefresh = false; controller.abort(); controller = new AbortController(); clearTimeout(timer);
   const generation = state.reset(id, after); windowStart = after; displayStart = null;
   participants = []; tasks = []; resetDiscovery(); instances = []; instancesUnavailable = false; selected = ''; thread = ''; route = null; connectionPage = 0; busy = false; paused = false; failures = 0;
   $('pause').textContent = 'Pause'; $('timeline-error').textContent = '';
@@ -565,9 +576,9 @@ $('refresh-contexts').addEventListener('click',()=>loadContexts(true));
 $('more-tasks').addEventListener('click',()=>moreDiscovery('tasks'));
 $('more-participants').addEventListener('click',()=>moreDiscovery('participants'));
 $('more-contexts').addEventListener('click',()=>loadContexts());
-$('pause').addEventListener('click',()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';$('sync-status').textContent=paused?'Paused':'Updating';if(paused)clearTimeout(timer);else sync();});
+$('pause').addEventListener('click',()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';$('sync-status').textContent=paused?'Paused':'Updating';if(paused){feed.stop();clearTimeout(timer);}else sync();});
 $('load-more').addEventListener('click',()=>sync());
-document.addEventListener?.('visibilitychange',()=>{if(document.hidden)clearTimeout(timer);else if(!paused&&!busy)sync();});
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden){feed.stop();clearTimeout(timer);}else if(!paused&&!busy)sync();});
 $('next-window').addEventListener('click',()=>{if(busy)return;const frame=history.next(state.after);return openContext(state.contextID,frame.after,true);});
 $('previous-window').addEventListener('click',()=>{if(busy)return;const frame=history.previous();return openContext(state.contextID,frame.after,true);});
 $('jump-history').addEventListener('submit',event=>{

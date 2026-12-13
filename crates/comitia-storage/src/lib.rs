@@ -309,6 +309,9 @@ impl Db {
     }
 }
 
+mod changes;
+pub use changes::Changes;
+
 mod import;
 pub use import::import_sqlite;
 

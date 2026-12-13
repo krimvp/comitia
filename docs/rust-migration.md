@@ -8,6 +8,13 @@ accept the upgrade.
 Version 0.1.0-alpha.5 retired the previous source tree and toolchain.
 `137e635` is the last revision with both implementations.
 
+## Alpha.8 deployment checks
+
+This release keeps schema 6. Upgrade from alpha.7 without a migration.
+Update the daemon before the stdio bridge. Check [both MCP generations](../crates/comitia-http/MCP.md)
+and the gateway's streaming settings. Leave the optional launcher and
+webhook adapter disabled until you have tested them with your hosts.
+
 ## Alpha.7 deployment checks
 
 Migration 0006 adds `federated_users` and `federated_presence` to SQLite

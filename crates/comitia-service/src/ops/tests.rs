@@ -302,3 +302,125 @@ async fn thread_filters_include_descendants_of_pre_cursor_replies() {
     assert_eq!(replay["page"]["messages"][0]["body"], "grandchild");
     assert_eq!(replay["page"]["scanned_through"], 4);
 }
+
+#[tokio::test]
+async fn changes_are_authorized_high_water_marks_and_waits_keep_filters() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let f = Fixture::new().await;
+    assert_eq!(
+        f.run("contexts/changes", json!({"context_id": f.cid}))
+            .await,
+        json!({"sequence":0})
+    );
+    for request in [
+        json!({"context_id": f.cid, "after":-1}),
+        json!({"context_id": f.cid, "unknown":true}),
+        json!({"context_id": f.cid, "timeout_seconds":-1}),
+    ] {
+        assert_eq!(
+            f.api.call(&f.owner, "contexts/changes", request).await,
+            Err(Error::Invalid)
+        );
+    }
+
+    let change = f.run("contexts/changes", json!({"context_id": f.cid,"after":0}));
+    let filtered = f.run(
+        "messages/wait",
+        json!({"context_id": f.cid, "from_instance":"worker","page":true}),
+    );
+    tokio::pin!(change, filtered);
+    let pending = Duration::from_millis(50);
+    let prompt = Duration::from_millis(750);
+    assert!(timeout(pending, &mut change).await.is_err());
+    assert!(timeout(pending, &mut filtered).await.is_err());
+    f.task("signal a task event").await;
+    let first = timeout(prompt, change).await.unwrap();
+    assert_eq!(first["sequence"], 1);
+    assert!(first["created_at"].is_string());
+    assert!(timeout(pending, &mut filtered).await.is_err());
+    f.run(
+        "messages/append",
+        json!({"context_id":f.cid,"message":{
+        "body":"update","dedupe_key":"note","agent_instance":{"id":"worker"}}}),
+    )
+    .await;
+    let page = timeout(prompt, filtered).await.unwrap();
+    assert_eq!(page["page"]["messages"][0]["sequence"], 2);
+    assert_eq!(
+        f.run(
+            "contexts/changes",
+            json!({"context_id": f.cid, "after":2, "timeout_seconds":0})
+        )
+        .await["sequence"],
+        2
+    );
+
+    let role = f
+        .run(
+            "contexts/assign",
+            json!({"context_id":f.cid,"name":"reader","role":"observer","ttl_seconds":60}),
+        )
+        .await;
+    let wait = f.api.call(
+        role["token"].as_str().unwrap(),
+        "contexts/changes",
+        json!({"context_id":f.cid,"after":2}),
+    );
+    tokio::pin!(wait);
+    assert!(timeout(pending, &mut wait).await.is_err());
+    f.run("grants/revoke", json!({"grant_id":role["grant"]["id"]}))
+        .await;
+    assert_eq!(timeout(prompt, wait).await.unwrap(), Err(Error::Forbidden));
+}
+
+#[tokio::test]
+async fn unsignalled_sqlite_writer_is_visible_during_wait() {
+    use tokio::time::{Duration, timeout};
+    let f = Fixture::new().await;
+    let independent = Fixture::open(&f.dir, false).await;
+    let wait = f.run(
+        "contexts/changes",
+        json!({"context_id": f.cid, "after":0,"timeout_seconds":10}),
+    );
+    tokio::pin!(wait);
+    assert!(timeout(Duration::from_millis(50), &mut wait).await.is_err());
+    let sent = independent
+        .call(
+            &f.owner,
+            "messages/append",
+            json!({"context_id":f.cid,"message":{
+        "body":"outside","dedupe_key":"external"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), wait).await.unwrap(),
+        json!({"sequence":1,"created_at":sent["message"]["created_at"]})
+    );
+}
+
+#[tokio::test]
+async fn idle_wait_rechecks_expired_access_without_a_write() {
+    use tokio::time::{Duration, timeout};
+    let f = Fixture::new().await;
+    let role = f
+        .run(
+            "contexts/assign",
+            json!({"context_id":f.cid,"name":"reader","role":"observer","ttl_seconds":1}),
+        )
+        .await;
+    let token = role["token"].as_str().unwrap();
+    let wait = f.api.call(
+        token,
+        "contexts/changes",
+        json!({"context_id":f.cid,"after":0, "timeout_seconds":10}),
+    );
+    tokio::pin!(wait);
+    assert!(timeout(Duration::from_millis(50), &mut wait).await.is_err());
+    assert_eq!(
+        timeout(Duration::from_secs(3), wait).await.unwrap(),
+        Err(Error::Unauthenticated)
+    );
+}

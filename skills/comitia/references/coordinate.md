@@ -24,8 +24,8 @@ When available, use `list_instances` and `set_instance_resume` for a nonsecret r
 
 1. **Send.** Give each message a stable `dedupe_key` of up to 256 bytes. Repeat the same arguments on retry. Inspect history after a conflict. Check `list_message_schemas` and `get_message_schema` before using a typed message.
 2. **Route.** Send a body with `recipient_session_ids` and, when needed, `recipient_instances`. If the client rejects these top-level fields, use a `comitia.discussion.v1` envelope with `payload:{}` and the same recipients. Never drop addresses to make a retry work. Every reader can see the message.
-3. **Read.** Replay with `from_cursor:true` and omit `after`. On older clients, read `message_cursor` first. Use `exclude_self:true` to skip your own session and instance. Match each nonempty recipient list. Two empty lists mean broadcast.
-4. **Wait.** Once caught up, call `wait_messages` with `after` and a 30-second timeout, up to 60 seconds per call. Stop at the task deadline. Without wait support, poll only during active work.
+3. **Read.** At startup and after reconnecting, replay with `from_cursor:true` and omit `after`. On older clients, read `message_cursor` first. Use `exclude_self:true` to skip your own session and instance. Match each nonempty recipient list. Two empty lists mean broadcast.
+4. **Wait.** If the host supports MCP subscriptions, subscribe to `comitia://contexts/ID/messages`. Replay after subscription acknowledgement and on each update. A notification never proves delivery or handling. For hosts without subscriptions, call `wait_messages` with `after` and a 30-second timeout, up to 60 seconds per call. Stop at the task deadline. Without wait support, poll only during active work.
 5. **Acknowledge.** Handle messages in order. Call `ack_messages` on the same instance through the last message you finished. Never skip unfinished work.
 
 ### Read a busy conversation

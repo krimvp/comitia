@@ -182,9 +182,48 @@ def recovery(directory, binary, container, port, sql, bindir, source):
                       role="observer", ttl_seconds=600)
         observer = person["token"]
         note = {"body": "before snapshot", "dedupe_key": "first"}
-        post(owner, "messages/append", context_id=cid, message=note)
+        # The second daemon has its own pool and listener. A forged hint
+        # must never deliver data or complete an empty wait.
+        with serve(binary, directory, db(source)) as peer, ThreadPoolExecutor(2) as pool:
+            def listen():
+                return sql("""SELECT pid FROM pg_stat_activity WHERE usename='reader'
+                        AND state='idle' AND query LIKE 'LISTEN%comitia_changes_v1%'""")
+
+            waiting = pool.submit(peer.post, observer, "messages/wait", context_id=cid,
+                                  after=0, timeout_seconds=8)
+            deadline = time.monotonic() + 5
+            while not (pid := listen()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pid.isdigit(), "expected one PostgreSQL listener"
+            sql("SELECT pg_notify('comitia_changes_v1', '*')")
+            time.sleep(0.1)
+            assert not waiting.done()
+            post(owner, "messages/append", context_id=cid, message=note)
+            assert waiting.result(timeout=0.75)["messages"][0]["sequence"] == 1
+
+            # Lose a wakeup while the listener reconnects. Access checks
+            # and replay must continue, even when pg_notify is unavailable.
+            waiting = pool.submit(peer.post, observer, "messages/wait", context_id=cid,
+                                  after=1, timeout_seconds=8)
+            sql("REVOKE EXECUTE ON FUNCTION pg_notify(text,text) FROM PUBLIC")
+            try:
+                assert sql(f"SELECT pg_terminate_backend({pid})") == "t"
+                post(owner, "messages/append", context_id=cid,
+                     message={"body": "outside", "dedupe_key": "missed"})
+                assert waiting.result(timeout=3)["messages"][0]["sequence"] == 2
+            finally:
+                sql("GRANT EXECUTE ON FUNCTION pg_notify(text,text) TO PUBLIC")
+            deadline = time.monotonic() + 6
+            while not (replacement := listen()) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert replacement.isdigit() and replacement != pid
+            waiting = pool.submit(peer.post, observer, "messages/wait", context_id=cid,
+                                  after=2, timeout_seconds=8)
+            time.sleep(0.1)
+            task = post(owner, "tasks/create", context_id=cid, task={"title": "drill"})["task"]["id"]
+            assert waiting.result(timeout=0.75)["messages"][0]["sequence"] == 3
+        print("PostgreSQL cross-replica wakeup, fallback and reconnection passed")
         post(observer, "messages/ack", context_id=cid, after=1, agent_instance="observer")
-        task = post(owner, "tasks/create", context_id=cid, task={"title": "drill"})["task"]["id"]
         claim = {"task_id": task, "lease_seconds": 600, "operation_id": "initial"}
         old = post(owner, "tasks/claim", **claim)["claim"]
         original = post(owner, "messages/replay", context_id=cid)["messages"]

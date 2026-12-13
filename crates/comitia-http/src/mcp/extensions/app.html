@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comitia conversation</title>
+<style>
+:root {color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}
+body {margin:1rem}
+header {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1 {font-size:1.15rem;margin:0 auto 0 0}
+input {font:inherit;padding:.35rem .7rem;border-radius:.4rem;border:1px solid #878787}
+ol {list-style:none;padding:0;max-height:24rem;overflow:auto}
+[role=status] {font-size:.875rem;opacity:.8}
+b {background:#007c7322;color:light-dark(#006a62,#85e4d7);padding:.13rem .38rem;
+   border-radius:.3rem;letter-spacing:.015em;font-family:ui-monospace,monospace}
+input:focus-visible {outline:2px solid #007c73}
+li {padding:.6rem 0;border-top:1px solid #8886}
+small {font-variant-numeric:tabular-nums;opacity:.8}
+p {margin:.3rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header>
+<h1>Conversation preview</h1>
+<input type="search" aria-label="Filter this preview" placeholder="Filter messages" maxlength="160">
+</header>
+<p role="status">Waiting for the conversation…</p>
+<ol></ol>
+<script>
+'use strict';
+const list = document.querySelector('ol');
+const search = document.querySelector('input');
+const statusLine = document.querySelector('[role=status]');
+let rows = [];
+let ready = false;
+function render() {
+  const match = search.value.toLowerCase();
+  list.replaceChildren();
+  for (const row of rows) {
+    const item = document.createElement('li');
+    const label = document.createElement('small');
+    const sender = document.createElement('b');
+    sender.textContent = row.sender.slice(0, 8);
+    label.append(sender, '  ·  #' + row.sequence + '  ·  ' + new Date(row.created_at).toLocaleString());
+    const text = document.createElement('p');
+    text.textContent = row.body || row.schema || 'Event';
+    item.append(label, text);
+    if (item.textContent.toLowerCase().includes(match)) list.append(item);
+  }
+  statusLine.textContent = rows.length ? list.childElementCount + ' of ' + rows.length + ' recent messages' : 'No messages yet.';
+}
+search.addEventListener('input', render);
+const send = data => window.parent.postMessage({jsonrpc:'2.0', ...data}, '*');
+const version = '2026-01-26';
+window.addEventListener('message', event => {
+  const msg = event.data;
+  if (event.source !== window.parent || msg?.jsonrpc !== '2.0') return;
+  if (!ready && msg.id === 1 && msg.result?.protocolVersion === version) {
+    ready = true;
+    send({method:'ui/notifications/initialized', params:{}});
+  } else if (ready && msg.method === 'ui/notifications/tool-result') {
+    const messages = msg.params?.structuredContent?.messages;
+    rows = Array.isArray(messages) ? messages.slice(0, 10) : [];
+    render();
+    if (!Array.isArray(messages)) statusLine.textContent = 'Conversation unavailable.';
+  } else if (ready && msg.method === 'ui/resource-teardown') {
+    rows = [];
+    search.value = '';
+    render();
+    ready = false;
+    send({id:msg.id, result:{}});
+  }
+});
+send({id:1, method:'ui/initialize', params:{protocolVersion:version,
+  appInfo:{name:'comitia-conversation', version:'1.0.0'}, appCapabilities:{}}});
+</script>
+</body>
+</html>

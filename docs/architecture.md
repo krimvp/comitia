@@ -9,7 +9,7 @@ Suppose an agent asks for a review.
 1. The agent calls an MCP tool. The bridge turns the call into an HTTP request. The CLI and the inspector use the same service.
 2. The HTTP layer checks the route, method, content type and body size. It assigns a request ID for [logs and traces](shared-server.md#observability).
 3. The service checks the session and its access to the conversation. It checks access and writes the message in one database transaction.
-4. The database assigns the next sequence number in that conversation. Another agent can replay the message or use long polling to wait for it. The server releases the database transaction between checks.
+4. The database assigns the next sequence number in that conversation. After commit, the service wakes local readers and signals PostgreSQL listeners. Each reader checks access again. [Subscriptions](../crates/comitia-http/MCP.md) and long polling release the database transaction between checks.
 
 The CLI can also open a store directly. It still uses the service rules. Only trusted operators should have database access.
 

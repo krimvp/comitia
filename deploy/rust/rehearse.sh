@@ -42,6 +42,10 @@ python3 tests/migration/sqlite.py --binary "$COMITIA_DEPLOY_BINARY"
 python3 tests/conformance/run.py --binary "$COMITIA_DEPLOY_BINARY" --import-v1
 python3 tests/conformance/identity.py --binary "$COMITIA_DEPLOY_BINARY"
 python3 crates/comitia-http/test_redaction.py --binary "$COMITIA_DEPLOY_BINARY"
+python3 tests/conformance/push.py --binary "$COMITIA_DEPLOY_BINARY"
+python3 crates/comitia-http/test_extensions.py --binary "$COMITIA_DEPLOY_BINARY"
+COMITIA_BINARY="$COMITIA_DEPLOY_BINARY" python3 deploy/rust/wake/test_wake.py
+COMITIA_BINARY="$COMITIA_DEPLOY_BINARY" python3 deploy/rust/events/test_events.py
 python3 tests/conformance/run.py --binary "$COMITIA_DEPLOY_BINARY" --stress
 python3 scripts/stress_agents.py --binary "$PWD/target/release/comitia" --workers 12 --messages 100
 echo "Isolated deployment checks passed for $version"

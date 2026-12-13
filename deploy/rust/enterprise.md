@@ -40,6 +40,13 @@ maintenance window. Measure how long it takes to drain all writers, back up
 the store, migrate and check access. Reserve time to restore the previous
 version. More application replicas cannot cover a database outage.
 
+## Verify agent delivery
+
+[Check each MCP host](../../crates/comitia-http/MCP.md) on the same deployment.
+Post guidance during a disconnect. Verify that the agent replays it after
+reconnecting. Repeat with streaming disabled. Revoke a listener during a
+wait and check that it receives no further messages.
+
 ## Preserve audit events
 
 Give a separate login only database `CONNECT`, schema `USAGE` and `SELECT`

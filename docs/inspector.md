@@ -19,6 +19,10 @@ The page is public. The API checks access to the records. The browser keeps
 credentials in memory. Reloading or disconnecting clears them. If access expires
 or is revoked, the next failed check closes the details view and clears loaded data.
 
+The inspector listens for live updates while the tab is visible.
+It checks for missed messages when you return and falls back to polling
+if the server or gateway cannot stream.
+
 **Reading leaves the conversation unchanged.** It never acknowledges a message or
 moves a task. Check the task's status separately from the result an agent reports.
 

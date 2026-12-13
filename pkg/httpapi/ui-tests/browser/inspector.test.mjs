@@ -424,10 +424,13 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
     const page = await browser.newPage();
     t.after(()=>page.close());
     page.setDefaultTimeout(5000);
+    const live = page.waitForResponse(r=>r.url().endsWith('/contexts/changes') &&
+      r.headers()['content-type']?.startsWith('text/event-stream'));
     await page.goto(embedded+'/ui/');
     await page.fill('#credential', token);
     await page.click('#connect');
     await page.waitForFunction(()=>document.querySelector('#sync-status').textContent.startsWith('Updated'));
+    await live;
     assert.equal(await page.evaluate(()=>sessionStorage.length+localStorage.length),0);
     return page;
   };
@@ -456,7 +459,7 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
   await facilitator.page.click('#send-guidance');
   await facilitator.page.waitForSelector('#action-note:text("Sent message #1")');
   await observer.page.click('#show-timeline');
-  await observer.page.click('#load-more');
+  // The observer receives the change without a manual refresh.
   await observer.page.waitForSelector('.message-body:text("Recheck the release notes")');
   await admin.click('#load-more');
   await admin.waitForFunction(()=>!document.querySelector('#load-more').disabled);
@@ -465,7 +468,7 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
   admin.once('dialog',d=>d.accept());
   await admin.click('#grant-list button');
   await admin.waitForSelector('#action-status:text("Grant revoked")');
-  await facilitator.page.click('#load-more');
+  // Revocation closes the stream and causes an authorized recheck.
   await facilitator.page.waitForSelector('#connect-panel:visible');
   assert.equal(await facilitator.page.isVisible('#compose'),false);
 });

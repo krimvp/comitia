@@ -49,6 +49,7 @@ pub async fn serve(service: Service, listen: SocketAddr) -> Result<(), &'static 
     let result = tokio::select! {
         result=&mut server=>result.map_err(|_|"HTTP server failed"),
         _=stop=>{
+            crate::mcp::shutdown();
             let _=shutdown.send(());
             timeout(Duration::from_secs(10),server).await
                 .map_err(|_|"HTTP drain deadline exceeded")
@@ -59,7 +60,7 @@ pub async fn serve(service: Service, listen: SocketAddr) -> Result<(), &'static 
     result
 }
 
-fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
@@ -168,6 +169,7 @@ async fn process(
     route: &str,
     req: Request,
     id: &str,
+    telemetry: &Telemetry,
 ) -> Result<Response, Error> {
     if req.uri().query().is_some() {
         return Err(Error::Invalid);
@@ -206,15 +208,8 @@ async fn process(
     if matches!(route, "unknown" | "readyz" | "healthz") {
         return Err(Error::NotFound);
     }
-    if route == "mcp" {
-        if parts.headers.contains_key(header::ORIGIN) {
-            return Err(Error::Forbidden);
-        }
-        if parts.headers.contains_key("mcp-protocol-version")
-            && one(&parts.headers, "mcp-protocol-version") != Some(crate::mcp::PROTOCOL)
-        {
-            return Err(Error::Invalid);
-        }
+    if route == "mcp" && parts.headers.contains_key(header::ORIGIN) {
+        return Err(Error::Forbidden);
     }
     let canonical = one(&parts.headers, wire::WIRE) == Some(wire::CANONICAL);
     let bytes = timeout(Duration::from_secs(10), to_bytes(body, wire::MAX_BODY))
@@ -224,13 +219,11 @@ async fn process(
     if route == "mcp" {
         return match timeout(
             Duration::from_secs(65),
-            crate::mcp::http(service, raw, &bytes),
+            crate::mcp::http(service, raw, &bytes, &parts.headers, telemetry),
         )
         .await
         {
-            Ok(Ok(Some(reply))) => Ok(Json(reply).into_response()),
-            Ok(Ok(None)) => Ok(StatusCode::ACCEPTED.into_response()),
-            Ok(Err(e)) => Err(e),
+            Ok(reply) => reply,
             Err(_) => Ok(failure(
                 id,
                 (StatusCode::SERVICE_UNAVAILABLE, "deadline_exceeded"),
@@ -238,6 +231,9 @@ async fn process(
         };
     }
     let input = wire::request(route, wire::decode(&bytes)?)?;
+    if route == "contexts/changes" && one(&parts.headers, "accept") == Some("text/event-stream") {
+        return crate::mcp::inspector_stream(service, raw, &input, telemetry).await;
+    }
     let out = match timeout(Duration::from_secs(65), service.call(raw, route, input)).await {
         Ok(value) => value?,
         Err(_) => {
@@ -280,11 +276,15 @@ pub(super) async fn handle(
     let id = &request.id;
     let mut response = match asset {
         Some(asset) if req.uri().query().is_none() => asset.respond(req.method()),
-        _ => process(&service, route, req, id)
+        _ => process(&service, route, req, id, &telemetry)
             .await
             .unwrap_or_else(|e| failure(id, classification(e))),
     };
+    let updates = route == "contexts/get" && response.status().is_success();
     let headers = response.headers_mut();
+    if updates {
+        headers.insert("x-comitia-updates", "sse".parse().unwrap());
+    }
     headers.insert("x-request-id", id.parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());

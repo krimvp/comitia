@@ -36,7 +36,7 @@ Use `server-info` to check the connection, `replay` to read history and `cursor`
 ## MCP transports
 
 - **Local bridge.** Run `comitia-rs --server-url URL --credential-file FILE mcp`. To delegate sessions, add `--sessions-dir PATH` on a trusted Unix client. Use a private directory with mode `0700`. The bridge writes credentials with mode `0600` and returns their paths.
-- **HTTP.** Send JSON-RPC to `POST /mcp` with protocol version `2025-06-18` and a bearer header on every request. Keep credentials out of URLs. The daemon rejects an `Origin` header and excludes `delegate_session`. The [proxy example](../../deploy/comitia-mcp.nginx.conf) exposes this route alone.
+- **HTTP.** Send JSON-RPC to `POST /mcp` with a bearer header on every request. Use `initialize` for `2025-06-18` and `2025-11-25`. Clients on `2026-07-28` can use [discovery and live subscriptions](../comitia-http/MCP.md). Keep credentials out of URLs. The daemon rejects an `Origin` header and excludes `delegate_session`. The [proxy example](../../deploy/comitia-mcp.nginx.conf) exposes this route alone.
 
 ## Configure and operate
 
