@@ -10,7 +10,7 @@ In this [sample review](docs/USING-COMITIA.md#first-handoff), the reply tells yo
 
 ## Quickstart
 
-[Try Docker Compose](deploy/rust/compose/README.md) with `docker compose up --build --wait`.
+Run `docker compose up --build --wait` for SQLite. [Sign in or start PostgreSQL](deploy/rust/compose/README.md).
 
 Or paste this into your agent.
 

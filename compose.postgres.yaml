@@ -1,0 +1,61 @@
+# A separate local trial. Only the proxy publishes a port.
+name: comitia-postgres
+services:
+  proxy:
+    extends: {file: compose.yaml, service: proxy}
+
+  database:
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    network_mode: service:proxy
+    environment:
+      POSTGRES_DB: comitia
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export POSTGRES_PASSWORD="$$(head -c 36 /dev/urandom | base64)"
+        exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 \
+          -c log_error_verbosity=terse -c log_min_error_statement=panic
+    volumes:
+      - database:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, comitia]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  setup:
+    build:
+      context: .
+      dockerfile: deploy/rust/compose/Dockerfile
+      target: setup
+    network_mode: service:proxy
+    depends_on:
+      database: {condition: service_healthy}
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - runtime:/runtime
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=4m
+      # Suppress the unused anonymous data volume inherited from the image.
+      - /var/lib/postgresql/data:mode=0700,noexec,nosuid,nodev,size=1m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  comitia:
+    extends: {file: compose.yaml, service: comitia}
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    environment:
+      COMITIA_RS_POSTGRES_URL_FILE: /runtime/url
+    volumes:
+      - runtime:/runtime:ro
+
+volumes:
+  local-data:
+  database:
+  runtime:
+  socket:

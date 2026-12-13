@@ -2,19 +2,23 @@
 set -eu
 umask 077
 
-# Publish the complete trial in one rename. A failed initialization never
-# overwrites a database or leaves a half-created workspace at the live path.
+# COMITIA_DB is the SQLite fallback. A configured PostgreSQL URL takes
+# precedence. Keep the owner token and any SQLite store together on disk.
 if [ ! -e /data/local ]; then
     trial=$(mktemp -d /data/init.XXXXXXXX)
+    export COMITIA_DB="$trial/comitia.db"
+    if [ -n "${COMITIA_RS_POSTGRES_URL_FILE:-}" ]; then
+        cp /runtime/identity "$trial/identity"
+    fi
     seed() {
-        comitia-rs --db "$trial/comitia.db" --credential-file "$trial/owner.token" "$@"
+        comitia-rs --credential-file "$trial/owner.token" "$@"
     }
     # Only parse fixed, locally generated responses from the matching CLI.
     get_id() {
         sed -nE 's/.*"id":"([0-9a-f]{32})".*/\1/p'
     }
     owner=$(COMITIA_BOOTSTRAP_CREDENTIAL="$(head -c 32 /dev/urandom | base64)" \
-        comitia-rs --db "$trial/comitia.db" bootstrap --name Owner --ttl 720h)
+        comitia-rs bootstrap --name Owner --ttl 720h)
     printf '%s\n' "$owner" | sed -nE 's/.*"Token":"(ct_[0-9a-f]{64})".*/\1/p' >"$trial/owner.token"
     unset owner
     test -s "$trial/owner.token"
@@ -25,7 +29,13 @@ if [ ! -e /data/local ]; then
     seed send --context-id "$context" --dedupe-key welcome \
         --body "Welcome to Comitia. Use Manage access to invite a reviewer." >/dev/null
     mv "$trial" /data/local
+    export COMITIA_DB=/data/local/comitia.db
 fi
 
-echo 'Open /ui/ and sign in with the output of docker compose exec comitia cat /data/local/owner.token'
+if [ -n "${COMITIA_RS_POSTGRES_URL_FILE:-}" ] && ! cmp -s /runtime/identity /data/local/identity; then
+    echo 'Owner volume belongs to a different database. Check the local trial volumes.' >&2
+    exit 1
+fi
+
+echo 'Open /ui/ and sign in with the owner token stored in /data/local/owner.token.'
 exec comitia-rs serve

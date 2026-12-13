@@ -11,3 +11,6 @@
 !pkg/httpapi/ui/**
 !skills/comitia/**
 !deploy/rust/compose/start.sh
+!deploy/rust/compose/setup.sh
+!deploy/rust/roles.sql
+!deploy/rust/grants.sql

@@ -6,7 +6,7 @@ and its data intact.
 
 | Where you want to run it | Start here |
 | --- | --- |
-| Docker on a local machine | [Start with Compose](compose/README.md) |
+| Docker on a local machine | [SQLite or PostgreSQL with Compose](compose/README.md) |
 | Local machine with SQLite | [Try the demo](../../docs/USING-COMITIA.md#isolated-demo) |
 | Enterprise rollout | [Stage the service and test recovery](enterprise.md) |
 | Kubernetes with a signed release | [Verify the package and render the chart](#install-a-signed-release) |
