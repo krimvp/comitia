@@ -8,11 +8,15 @@ StartLimitIntervalSec=120
 [Service]
 Type=exec
 DynamicUser=yes
+# This unit takes its database setting exclusively from the service credential.
+UnsetEnvironment=COMITIA_RS_CONFIG COMITIA_RS_POSTGRES_URL_FILE COMITIA_RS_SQLITE_PATH COMITIA_RS_PRODUCTION COMITIA_DB
+UnsetEnvironment=COMITIA_SERVER_URL COMITIA_CREDENTIAL COMITIA_BOOTSTRAP_CREDENTIAL
 LoadCredential=database-url:/etc/comitia/runtime.url
-ExecStartPre=/opt/comitia/current/comitia-rs --production true --postgres-url-file %d/database-url db verify
+ExecStartPre=/opt/comitia/current/comitia-rs --production true --postgres-url-file %d/database-url doctor
 ExecStart=/opt/comitia/current/comitia-rs --production true --postgres-url-file %d/database-url serve --listen 127.0.0.1:8390
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=90
 TimeoutStopSec=90
 UMask=0077
 NoNewPrivileges=yes
@@ -20,6 +24,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectProc=invisible
 ProtectSystem=strict
 ProtectHome=yes
 ProtectKernelTunables=yes

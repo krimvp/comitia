@@ -15,6 +15,9 @@ capabilities:
 {{- end -}}
 
 {{- define "comitia.validate" -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]*$" .Release.Name) }}
+{{- fail "use a release name beginning with a letter and without dots for the ClusterIP Service" }}
+{{- end }}
 {{- range $ref := list .Values.image .Values.proxyImage }}
 {{- if not (regexMatch "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$" $ref) }}
 {{- fail "image and proxyImage must be immutable repository@sha256 references" }}
@@ -31,6 +34,22 @@ capabilities:
 {{- range concat .Values.databaseCIDRs .Values.collectorCIDRs }}
 {{- if not (regexMatch "^[a-fA-F0-9.:]+/[1-9][0-9]{0,2}$" .) }}
 {{- fail "provide specific egress CIDRs, excluding default routes" }}
+{{- end }}
+{{- if contains ":" . }}
+{{- /* A compressed IPv6 address must elide at least one of its eight groups. */}}
+{{- $parts := splitList "::" (first (splitList "/" .)) }}
+{{- $count := 0 }}
+{{- range $parts }}
+{{- if . }}
+{{- if not (regexMatch "^[a-fA-F0-9]{1,4}(:[a-fA-F0-9]{1,4})*$" .) }}
+{{- fail "invalid IPv6 egress address" }}
+{{- end }}
+{{- $count = add $count (len (splitList ":" .)) }}
+{{- end }}
+{{- end }}
+{{- if not (or (and (eq (len $parts) 1) (eq $count 8)) (and (eq (len $parts) 2) (lt $count 8))) }}
+{{- fail "invalid IPv6 egress compression" }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- range list .Values.databasePort .Values.collectorPort }}

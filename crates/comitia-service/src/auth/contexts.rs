@@ -216,9 +216,10 @@ pub(super) async fn list(db: &mut Db, a: &Actor, req: List) -> Result<Value> {
         let last = rows.len() < 100;
         for row in rows {
             cursor = row.text(0)?;
-            match require(db, a, &cursor, READ).await {
-                Err(Error::Forbidden) => continue,
-                other => other?,
+            // Inherited reads belong in contexts/children. A revoked direct
+            // grant must not keep an inherited child in this listing.
+            if !has_direct(db, &a.sid, &cursor, READ).await? {
+                continue;
             }
             contexts.push(metadata(db, &cursor).await?);
             if contexts.len() == n {

@@ -41,6 +41,7 @@ pub enum Action {
     Status,
     Migrate,
     Verify,
+    VerifyRuntime,
 }
 
 /// Check the secret and connection settings offline. Never include a path,
@@ -187,9 +188,11 @@ pub async fn run(url_file: &Path, production: bool, action: Action) -> Result<Va
         check_schema(&mut tx, applied).await?;
     }
     if action == Action::Migrate {
-        tx.ensure_migrations_table().await.map_err(|_| HISTORY)?;
+        tx.ensure_migrations_table(&MIGRATIONS.table_name)
+            .await
+            .map_err(|_| HISTORY)?;
         for migration in MIGRATIONS.iter().skip(applied) {
-            tx.apply(migration)
+            tx.apply(&MIGRATIONS.table_name, migration)
                 .await
                 .map_err(|_| "PostgreSQL migration failed")?;
         }
@@ -205,6 +208,9 @@ pub async fn run(url_file: &Path, production: bool, action: Action) -> Result<Va
     }
     if count != applied {
         check_schema(&mut tx, count).await?;
+    }
+    if action == Action::VerifyRuntime {
+        check_runtime(&mut tx).await?;
     }
     tx.commit()
         .await
@@ -226,10 +232,17 @@ async fn check_history(conn: &mut PgConnection) -> Result<usize, &'static str> {
             .await
             .map_err(|_| HISTORY)?;
     let history = if exists {
-        if conn.dirty_version().await.map_err(|_| HISTORY)?.is_some() {
+        if conn
+            .dirty_version(&MIGRATIONS.table_name)
+            .await
+            .map_err(|_| HISTORY)?
+            .is_some()
+        {
             return Err(DRIFT);
         }
-        conn.list_applied_migrations().await.map_err(|_| HISTORY)?
+        conn.list_applied_migrations(&MIGRATIONS.table_name)
+            .await
+            .map_err(|_| HISTORY)?
     } else {
         Vec::new()
     };
@@ -303,6 +316,26 @@ async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'s
         conn.execute("SELECT authentication FROM comitia.audit_events LIMIT 0")
             .await
             .map_err(|_| SCHEMA)?;
+    }
+    let complete: bool = sqlx::query_scalar(include_str!("verify_constraints.sql"))
+        .bind(applied as i32)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|_| SCHEMA)?;
+    if !complete {
+        return Err(SCHEMA);
+    }
+    Ok(())
+}
+
+/// Check the actual service login, independently of the schema-owner migration path.
+pub async fn check_runtime(conn: &mut PgConnection) -> Result<(), &'static str> {
+    let allowed: bool = sqlx::query_scalar(include_str!("runtime_privileges.sql"))
+        .fetch_one(conn)
+        .await
+        .map_err(|_| "cannot verify PostgreSQL runtime grants")?;
+    if !allowed {
+        return Err("unsafe or incomplete PostgreSQL runtime grants");
     }
     Ok(())
 }

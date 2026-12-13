@@ -2,6 +2,7 @@
 //! operation it protects. No positive authorization survives a request.
 use crate::{Db, Error, Result, decode, hash, id, parse_time, timestamp, token};
 use chrono::{DateTime, Utc};
+use comitia_storage::AssertSqlSafe;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -26,9 +27,18 @@ pub struct Actor {
     pub sid: String,
     pub admin: bool,
     pub expires: DateTime<Utc>,
+    parent_id: Option<String>,
+    depth: usize,
 }
 
 impl Actor {
+    fn check_delegation_depth(&self) -> Result<()> {
+        if self.depth >= MAX_DELEGATION {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     fn require_admin(&self) -> Result<()> {
         if self.admin {
             Ok(())
@@ -38,55 +48,90 @@ impl Actor {
     }
 }
 
-pub async fn authenticate(db: &mut Db, raw: &str) -> Result<Actor> {
-    if raw.is_empty() {
-        return Err(Error::Unauthenticated);
-    }
-    let row = db
-        .one(
-            "SELECT s.id,p.admin,s.expires_at FROM sessions s
-         JOIN principals p ON p.id=s.principal_id
-         WHERE s.token_hash=$1 AND s.revoked_at IS NULL",
-            &[&hash(raw)],
-        )
-        .await?
-        .ok_or(Error::Unauthenticated)?;
-    let expires = parse_time(&row.text(2)?)?;
-    if expires <= db.now {
-        return Err(Error::Unauthenticated);
+// Every candidate session must reach a root within the delegation limit.
+// A restored or imported store may have stale descendants. Never rely solely
+// on cascaded revocation or on expiry attenuation at the time of issuance.
+fn session_bounds() -> String {
+    format!(
+        "lineage(target,id,parent_id,expires_at,revoked_at,depth) AS (
+        SELECT s.id,s.id,s.parent_id,s.expires_at,s.revoked_at,0
+        FROM candidates c JOIN sessions s ON s.id=c.id
+        UNION ALL
+        SELECT l.target,p.id,p.parent_id,p.expires_at,p.revoked_at,l.depth+1
+        FROM lineage l JOIN sessions p ON p.id=l.parent_id WHERE l.depth<{MAX_DELEGATION}
+    ), bounds(id,expires_at,revoked_at,depth) AS (
+        SELECT target,min(expires_at),min(revoked_at),max(depth) FROM lineage GROUP BY target
+        HAVING count(parent_id)<count(*)
+    )"
+    )
+}
+
+enum Lookup {
+    Token,
+    Federated,
+    GrantTarget { admin: bool },
+}
+
+async fn session_actor(db: &mut Db, lookup: Lookup, value: &str) -> Result<Actor> {
+    let (selector, absent, inactive) = match lookup {
+        Lookup::Token => (
+            "token_hash=$1",
+            Error::Unauthenticated,
+            Error::Unauthenticated,
+        ),
+        Lookup::Federated => ("id=$1", Error::Unauthenticated, Error::Unauthenticated),
+        Lookup::GrantTarget { admin } => (
+            "id=$1",
+            if admin {
+                Error::NotFound
+            } else {
+                Error::Forbidden
+            },
+            Error::Forbidden,
+        ),
+    };
+    let sql = format!(
+        "WITH RECURSIVE candidates(id) AS (SELECT id FROM sessions WHERE {selector}), {}
+        SELECT s.id,p.admin,b.expires_at,b.revoked_at,s.parent_id,b.depth
+        FROM candidates c JOIN sessions s ON s.id=c.id
+        JOIN principals p ON p.id=s.principal_id LEFT JOIN bounds b ON b.id=s.id",
+        session_bounds()
+    );
+    let row = db.one(AssertSqlSafe(sql), &[value]).await?.ok_or(absent)?;
+    let expires = parse_time(&row.optional(2)?.ok_or(inactive)?)?;
+    if expires <= db.now || row.optional(3)?.is_some() {
+        return Err(inactive);
     }
     Ok(Actor {
         sid: row.text(0)?,
         admin: row.num(1)? == 1,
         expires,
+        parent_id: row.optional(4)?,
+        depth: row.num(5)? as usize,
     })
+}
+
+pub async fn authenticate(db: &mut Db, raw: &str) -> Result<Actor> {
+    if raw.is_empty() {
+        return Err(Error::Unauthenticated);
+    }
+    session_actor(db, Lookup::Token, &hash(raw)).await
 }
 
 // A policy binds an already provisioned, non-administrator session.
 // The token's issuer cannot confer any local permissions on its own.
 pub async fn federated(db: &mut Db, sid: String, deadline: u64) -> Result<Actor> {
-    let row = db
-        .one(
-            "SELECT s.expires_at FROM sessions s JOIN principals p ON s.principal_id=p.id
-        WHERE s.id=$1 AND s.revoked_at IS NULL AND p.admin=FALSE",
-            &[&sid],
-        )
-        .await?
-        .ok_or(Error::Unauthenticated)?;
+    let mut actor = session_actor(db, Lookup::Federated, &sid).await?;
     let end = DateTime::from_timestamp(
         i64::try_from(deadline).map_err(|_| Error::Unauthenticated)?,
         0,
     )
     .ok_or(Error::Unauthenticated)?;
-    let expires = parse_time(&row.text(0)?)?.min(end);
-    if expires <= db.now {
+    if actor.admin || end <= db.now {
         return Err(Error::Unauthenticated);
     }
-    Ok(Actor {
-        sid,
-        expires,
-        admin: false,
-    })
+    actor.expires = actor.expires.min(end);
+    Ok(actor)
 }
 
 // A grant can be valid only as long as every ancestor, owner and issuer is
@@ -124,17 +169,22 @@ async fn evaluate(db: &mut Db, selector: &'static str, args: &[&str]) -> Result<
            UNION
            SELECT chain.root,g.parent_grant_id FROM chain JOIN grants g ON g.id=chain.id
            WHERE g.parent_grant_id IS NOT NULL
-         )
+         ), candidates(id) AS (
+           SELECT g.session_id FROM chain JOIN grants g ON g.id=chain.id
+           UNION
+           SELECT g.issuer_session_id FROM chain JOIN grants g ON g.id=chain.id
+         ), {}
          SELECT root.id,root.session_id,root.issuer_session_id,root.permissions,root.expires_at,
                 g.parent_grant_id,g.expires_at,g.revoked_at,
                 owner.expires_at,owner.revoked_at,issuer.expires_at,issuer.revoked_at
          FROM chain JOIN grants root ON root.id=chain.root
          JOIN grants g ON g.id=chain.id
-         LEFT JOIN sessions owner ON owner.id=g.session_id
-         LEFT JOIN sessions issuer ON issuer.id=g.issuer_session_id"
+         LEFT JOIN bounds owner ON owner.id=g.session_id
+         LEFT JOIN bounds issuer ON issuer.id=g.issuer_session_id",
+        session_bounds()
     );
     let mut grants = BTreeMap::new();
-    for row in db.rows(&query, args).await? {
+    for row in db.rows(AssertSqlSafe(query), args).await? {
         let key = row.text(0)?;
         let current = match grants.entry(key.clone()) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),

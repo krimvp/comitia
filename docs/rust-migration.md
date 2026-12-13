@@ -12,6 +12,12 @@ Comitia now builds its service, client, inspector host, MCP bridge and database 
 | Protocol | REST, CLI, MCP, inspector, durable messages, replay cursors, leased tasks and 17 discoverable message contracts | [Compatibility suite](../tests/conformance/run.py) and [inspector scenario](../crates/comitia-http/inspector.test.mjs) |
 | Operations | Structured request logging, OTLP traces and metrics, restricted database role, systemd, containers, Helm, signed release bundles and Cargo SBOMs | [Redaction checks](../crates/comitia-http/test_redaction.py), [deployment rehearsal](../deploy/rust/README.md), [chart tests](../deploy/rust/helm/test.sh) |
 
+## Alpha.6 deployment checks
+
+Use the [automated release rehearsal](../deploy/rust/README.md#release-checks) before promotion. This version updates SQLx and bundled SQLite, checks session ancestry, verifies PostgreSQL runtime privileges at startup and rejects incomplete restores. No new schema migration is required when upgrading from alpha.5. Run `doctor` against the runtime configuration before restarting. Keep the prior artifacts until access, recovery and client compatibility checks pass.
+
+The application and sidecar use pinned Chainguard images. Rebuild the application, refresh the deployed digests and repeat the image scans. Track the [Chrono maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) until a replacement has passed timestamp, expiry and import regression tests.
+
 ## Client changes
 
 Build both entry points with `cargo build --locked --release -p comitia-cli`. Use `comitia` with the managed installer and existing command scripts. It retains v1 record spelling. Use `comitia-rs` for the [operator examples](../crates/comitia-cli/README.md) and signed bundles. Both share the Rust application and support canonical JSON through `call ROUTE`. Explicitly configure the database or server URL. Validate the [effective configuration](../crates/comitia-config/README.md) and any [identity policy](../crates/comitia-identity/README.md) before deployment.
@@ -31,5 +37,5 @@ Embedded callers must migrate to the Rust service or use authenticated HTTP. Tre
 
 - Validate client compatibility, deployment-specific traffic limits, sustained load, network failures, database failover and restores on representative data. A local stress run cannot establish capacity or availability guarantees.
 - Exercise organizational identity lifecycle and emergency access, multi-tenant isolation, quotas, retention and independent audit preservation. Arrange encryption at rest and external secret rotation.
-- Automate trusted distribution, image signing, dependency and image scans. Complete live cluster validation and rollout monitoring. The [Helm chart](../deploy/rust/helm/README.md) runs one replica.
+- Automate trusted distribution and image signing. Retain the dependency and image scan reports for each approved digest. Complete live cluster validation and rollout monitoring. The [Helm chart](../deploy/rust/helm/README.md) runs one replica.
 - Obtain operator sign-off on recovery objectives and downtime. Start with a canary, compare logs, metrics and authorization outcomes, and keep the rollback window open until the migration is accepted.

@@ -21,7 +21,7 @@ Only the init container mounts the runtime Secret. It reads group-readable proje
 
 ## Traffic and telemetry
 
-The proxy allows 16 simultaneous requests per source IP and 30 requests per second with a burst of 60. Excess requests return HTTP 429. Long polls use an active request slot. Review these limits if a proxy or NAT shares a single source address across clients. The sidecar ignores forwarded addresses for rate limiting.
+The proxy allows 16 simultaneous requests per source IP and 30 requests per second with a burst of 60. Excess requests return HTTP 429. Long polls use an active request slot. Review these limits if a proxy or NAT shares a single source address across clients. The sidecar ignores forwarded addresses for rate limiting and removes untrusted forwarding headers. TLS 1.2 requires an ECDHE suite with AES-GCM or ChaCha20-Poly1305. TLS 1.3 uses the proxy's standard suites.
 
 To export traces and metrics, provide a trusted OTLP/HTTP collector with an HTTPS certificate trusted by the runtime. Allow only the actual collector addresses. The daemon appends `/v1/traces` and `/v1/metrics`. Check export at the collector after a synthetic call. Service readiness does not depend on export.
 
@@ -34,7 +34,7 @@ collectorCIDRs:
 
 ## Install and verify
 
-Save a private environment values file such as `pilot.yaml`. Replace the digest placeholder and documentation address with approved values. Set `databasePort` if PostgreSQL uses a port other than 5432. The chart rejects missing database ranges, default routes and images without digests.
+Save a private environment values file such as `pilot.yaml`. Replace the digest placeholder and documentation address with approved values. Set `databasePort` if PostgreSQL uses a port other than 5432. Use a release name beginning with a letter and containing only lowercase letters, digits and hyphens. The [values schema](values.schema.json) rejects unknown settings, quoted booleans, missing database ranges, default routes and images without digests. Keep Helm schema validation enabled.
 
 ```yaml
 image: registry.example.org/comitia@sha256:<verified-64-hex-digest>
@@ -58,4 +58,4 @@ Plan downtime for the single-replica Recreate deployment. Stop writers, scale th
 
 ## Offline checks
 
-Run `bash deploy/rust/helm/test.sh` for strict lint, render and rejection checks. Add `TEST_PROXY=1` for a Docker and OpenSSL configuration check of the pinned proxy with a temporary certificate. Neither check contacts a Kubernetes cluster.
+Run `bash deploy/rust/helm/test.sh` for strict lint, render and rejection checks. Add `TEST_PROXY=1` for a Docker and OpenSSL configuration check of the pinned proxy with a temporary certificate. Set `COMITIA_DEPLOY_BINARY="$PWD/target/release/comitia-rs"` to also build the runtime image and verify that its default command rejects a nonproduction configuration. Docker may pull the pinned images. No check contacts a Kubernetes cluster.

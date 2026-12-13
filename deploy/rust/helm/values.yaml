@@ -1,6 +1,6 @@
 # Required. Use the verified digest of the image built by ../Dockerfile.
 image: ""
-proxyImage: nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+proxyImage: cgr.dev/chainguard/nginx@sha256:0116459d97c4e1556bd987c32075802d49d4b64b90e4f4f0acf9c438fe20953f
 # Existing Secrets only. Keep credentials and key material out of Helm values.
 runtimeSecret: comitia-runtime
 tlsSecret: comitia-tls

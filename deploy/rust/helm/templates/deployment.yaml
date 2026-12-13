@@ -94,7 +94,7 @@ spec:
             timeoutSeconds: 4
         - name: tls
           image: {{ .Values.proxyImage | quote }}
-          command: ["/usr/sbin/nginx", "-c", "/config/nginx.conf", "-g", "daemon off;"]
+          command: ["/usr/sbin/nginx", "-e", "stderr", "-c", "/config/nginx.conf", "-g", "daemon off;"]
           ports:
             - {name: https, containerPort: 8443, protocol: TCP}
           securityContext:

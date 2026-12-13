@@ -42,7 +42,7 @@ def enable_tls(container, directory, sql):
     if container:
         for filename in ["server.crt", "server.key"]:
             docker("cp", directory / filename, f"{container}:/tmp/{filename}")
-        docker("exec", container, "chown", "postgres", "/tmp/server.key")
+        docker("exec", container, "chown", "postgres", "/tmp/server.key", "/tmp/server.crt")
         docker("exec", container, "chmod", "600", "/tmp/server.key")
         cert = "/tmp"
     else:
@@ -61,7 +61,7 @@ def enable_tls(container, directory, sql):
 
 
 @contextmanager
-def cluster(directory, bindir):
+def cluster(directory, bindir, *, https=False):
     if bindir:
         # Keep the trust-authenticated admin socket inside TemporaryDirectory.
         # TCP always requires a password, even before TLS tests run.
@@ -79,9 +79,9 @@ def cluster(directory, bindir):
         run("pg_ctl", "-D", data, "-l", directory / "log", "-o",
             f"-p {port} -h 127.0.0.1 -k '{directory}' -c jit=off", "-w", "start")
         try:
-            def sql(statement):
+            def sql(statement, database="postgres"):
                 return run("psql", "-XqAt", "-h", directory, "-p", str(port),
-                           "-U", "postgres", "-v", "ON_ERROR_STOP=1", stdin=statement)
+                           "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1", stdin=statement)
             yield None, port, sql
         finally:
             run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
@@ -89,7 +89,10 @@ def cluster(directory, bindir):
 
     env = directory / "init"
     env.write_text("POSTGRES_PASSWORD=" + secrets.token_hex(32))
-    container = docker("run", "-d", "--rm", "--env-file", env, "-p", "127.0.0.1::5432", IMAGE)
+    ports = ["-p", "127.0.0.1::5432"]
+    if https:
+        ports.extend(["-p", "127.0.0.1::8443"])
+    container = docker("run", "-d", "--rm", "--env-file", env, *ports, IMAGE)
     try:
         for _ in range(60):
             try:
@@ -101,15 +104,142 @@ def cluster(directory, bindir):
             raise RuntimeError("PostgreSQL container did not become ready")
         port = int(docker("port", container, "5432/tcp").split(":")[-1])
 
-        def sql(statement):
-            return docker("exec", "-i", container, "psql", "-qAt", "-U", "postgres",
+        def sql(statement, database="postgres"):
+            return docker("exec", "-i", container, "psql", "-XqAt", "-U", "postgres", "-d", database,
                           "-v", "ON_ERROR_STOP=1", stdin=statement)
         yield container, port, sql
     finally:
         docker("rm", "-f", container)
 
 
-def exercise(directory, binary, previous, container, port, sql):
+def recovery(directory, binary, container, port, sql, bindir, source):
+    """Rehearse the operator procedure with no owner or ACLs copied between databases."""
+    import sys
+    sys.path.insert(0, str(Path("tests/conformance").resolve()))
+    from run import serve
+
+    # Both libpq and the daemon verify the same test CA and server IP.
+    client_port = 5432 if container else port
+    backup, restore = secrets.token_hex(32), secrets.token_hex(32)
+    sql(f"""
+        CREATE ROLE backup LOGIN PASSWORD '{backup}';
+        CREATE ROLE restorer LOGIN PASSWORD '{restore}';
+        GRANT CONNECT ON DATABASE postgres TO backup;
+        GRANT USAGE ON SCHEMA comitia TO backup;
+        GRANT SELECT ON ALL TABLES IN SCHEMA comitia TO backup;
+        ALTER ROLE backup SET default_transaction_read_only = on;
+        CREATE DATABASE rehearsal TEMPLATE template0;
+        REVOKE ALL ON DATABASE rehearsal FROM PUBLIC;
+        GRANT CONNECT, CREATE ON DATABASE rehearsal TO restorer;
+        GRANT CONNECT ON DATABASE rehearsal TO reader;
+    """)
+    sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC", "rehearsal")
+    pgpass = directory / "pgpass"
+    with os.fdopen(os.open(pgpass, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+        stream.write(f"127.0.0.1:{client_port}:postgres:backup:{backup}\n"
+                     f"127.0.0.1:{client_port}:rehearsal:restorer:{restore}\n")
+    work = Path(docker("exec", container, "mktemp", "-d")) if container else directory
+    if container:
+        for path in [pgpass, directory / "ca.crt"]:
+            docker("cp", path, f"{container}:{work}/{path.name}")
+    settings = {"PGPASSFILE": str(work / "pgpass"), "PGSSLMODE": "verify-full",
+                "PGSSLROOTCERT": str(work / "ca.crt"), "PGCONNECT_TIMEOUT": "5"}
+
+    def tool(name, *args, stdin=None):
+        role, db = ("backup", "postgres") if name == "pg_dump" else ("restorer", "rehearsal")
+        options = ["--host=127.0.0.1", f"--port={client_port}", "--no-password",
+                   f"--username={role}", f"--dbname={db}", *args]
+        if container:
+            flags = [flag for k, v in settings.items() for flag in ("-e", f"{k}={v}")]
+            return docker("exec", "-i", *flags, container, name, *options, stdin=stdin)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        return subprocess.run([bindir / name, *options], env={**env, **settings}, input=stdin,
+                              capture_output=True, check=True, text=True, timeout=60).stdout.strip()
+
+    target = directory / "rehearsal.url"
+    target.write_text(source.read_text().replace("/postgres?", "/rehearsal?"))
+    target.chmod(0o600)
+    assert "/rehearsal?" in target.read_text()
+
+    def db(path):
+        return ["--postgres-url-file", path, "--production", "true"]
+
+    def verify(expected):
+        result = subprocess.run([binary, *db(target), "db", "verify"], env={}, timeout=30, capture_output=True)
+        assert (result.returncode == 0) == expected
+        if expected:
+            assert json.loads(result.stdout)["status"] == "current"
+
+    boot = subprocess.run([binary, *db(source), "bootstrap"], capture_output=True, check=True,
+                          env={"COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)}, timeout=30)
+    owner = json.loads(boot.stdout)["credential"]["Token"]
+    with serve(binary, directory, db(source)) as server:
+        post = server.post
+        workspace = post(owner, "workspaces/create", name="drill")["workspace"]["id"]
+        cid = post(owner, "contexts/create", create_context={"workspace_id": workspace,
+                                                             "name": "recovery"})["context"]["id"]
+        person = post(owner, "contexts/assign", context_id=cid, name="observer",
+                      role="observer", ttl_seconds=600)
+        observer = person["token"]
+        note = {"body": "before snapshot", "dedupe_key": "first"}
+        post(owner, "messages/append", context_id=cid, message=note)
+        post(observer, "messages/ack", context_id=cid, after=1, agent_instance="observer")
+        task = post(owner, "tasks/create", context_id=cid, task={"title": "drill"})["task"]["id"]
+        claim = {"task_id": task, "lease_seconds": 600, "operation_id": "initial"}
+        old = post(owner, "tasks/claim", **claim)["claim"]
+        original = post(owner, "messages/replay", context_id=cid)["messages"]
+        audit = sql("SELECT count(*) FROM comitia.audit_events")
+        archive = work / "comitia.dump"
+        tool("pg_dump", "--format=custom", "--no-privileges", "--schema=comitia", "--file", archive)
+        # Those changes will be lost on restore. The operator must reconcile them.
+        post(owner, "grants/revoke", grant_id=person["grant"]["id"])
+        post(observer, "messages/replay", context_id=cid, error="forbidden")
+        post(owner, "messages/append", context_id=cid, message={"body": "later", "dedupe_key": "later"})
+
+    tool("pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", archive)
+    verify(False)  # No inherited source grants.
+    tool("psql", "-XqAt", "-v", "ON_ERROR_STOP=1", stdin=Path("deploy/rust/grants.sql").read_text())
+    verify(True)
+    assert sql("SELECT count(*) FROM comitia.audit_events", "rehearsal") == audit
+    assert sql("""SELECT has_schema_privilege('reader','comitia','CREATE') OR
+        has_table_privilege('reader','comitia._sqlx_migrations','INSERT,UPDATE,DELETE,TRUNCATE') OR
+        has_table_privilege('reader','comitia.audit_events','UPDATE,DELETE,TRUNCATE')""", "rehearsal") == "f"
+
+    with serve(binary, directory, db(target)) as server:
+        post = server.post
+        assert post(observer, "messages/replay", context_id=cid)["messages"] == original
+        assert post(observer, "messages/cursor", context_id=cid, agent_instance="observer")["cursor"] == 1
+        post(observer, "messages/append", context_id=cid, message=note, error="forbidden")
+        post(owner, "grants/revoke", grant_id=person["grant"]["id"])
+        assert post(owner, "messages/append", context_id=cid, message=note)["message"] == original[0]
+        fresh = post(owner, "tasks/claim", **claim)["claim"]
+        assert fresh["token"] != old["token"] and fresh["task"] == old["task"]
+        finish = {"task_id": task, "lease_version": old["task"]["lease_version"]}
+
+    with serve(binary, directory, db(target)) as server:
+        post = server.post
+        post(observer, "messages/replay", context_id=cid, error="forbidden")
+        post(owner, "tasks/complete", **finish, claim_token=old["token"], error="stale_claim")
+        assert post(owner, "tasks/complete", **finish, claim_token=fresh["token"])["task"]["status"] == "completed"
+        assert len(post(owner, "messages/replay", context_id=cid)["messages"]) == len(original) + 1
+    assert sql("SELECT status FROM comitia.tasks") == "leased"  # No write to the source.
+
+    # A partial restore may leave all data and the migration ledger intact.
+    # Check each missing guarantee separately so one failure cannot mask another.
+    sql("ALTER TABLE comitia.messages DROP CONSTRAINT messages_context_id_seq_key", "rehearsal")
+    verify(False)
+    sql("ALTER TABLE comitia.messages ADD UNIQUE (context_id, seq)", "rehearsal")
+    verify(True)
+    sql("ALTER TABLE comitia.messages DROP CONSTRAINT messages_session_id_fkey", "rehearsal")
+    verify(False)
+    sql("ALTER TABLE comitia.messages ADD FOREIGN KEY (session_id) REFERENCES comitia.sessions(id)", "rehearsal")
+    verify(True)
+    sql("ALTER TABLE comitia.audit_events DROP CONSTRAINT audit_events_authentication_check", "rehearsal")
+    verify(False)
+    print("PostgreSQL backup, isolated restore, reconciliation and restart passed")
+
+
+def exercise(directory, binary, previous, container, port, sql, bindir=None):
     passwords = {role: secrets.token_hex(32) for role in ("migrator", "reader")}
     for role, password in passwords.items():
         sql(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
@@ -259,6 +389,8 @@ def exercise(directory, binary, previous, container, port, sql):
     assert sql("SELECT count(*) FROM comitia.audit_events WHERE operation='recover-admin'") == "1"
 
     sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
+    recovery(directory, binary, container, port, sql, bindir, secret)
+    sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
     subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
                     "--postgres-url-file", secret, "--import-v1"],
                    check=True, timeout=120)
@@ -287,7 +419,7 @@ def exercise(directory, binary, previous, container, port, sql):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, help="trusted comitia-rs alpha.1 binary")
-    parser.add_argument("--pg-bin", type=Path, help="directory with initdb, pg_ctl and psql")
+    parser.add_argument("--pg-bin", type=Path, help="directory with initdb, pg_ctl, psql, pg_dump and pg_restore")
     args = parser.parse_args()
     subprocess.run(["cargo", "build", "--locked", "-p", "comitia-cli"], check=True)
     metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])
@@ -295,7 +427,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         with cluster(directory, args.pg_bin) as connection:
-            exercise(directory, binary, args.previous, *connection)
+            exercise(directory, binary, args.previous, *connection, bindir=args.pg_bin)
     print("PostgreSQL migration checks passed")
 
 

@@ -40,6 +40,10 @@ jobs:
             echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
             echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           fi
+      - name: Check the locked Rust dependencies against RustSec
+        run: |
+          cargo install --locked --root "$RUNNER_TEMP/audit" --version '=0.23.0' cargo-audit
+          "$RUNNER_TEMP/audit/bin/cargo-audit" audit
       - name: Record source revision
         run: |
           echo "COMITIA_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -68,6 +72,7 @@ jobs:
       - name: Exercise the Rust inspector in Chromium
         run: |
           npm ci --prefix pkg/httpapi/ui-tests/browser
+          npm audit --prefix pkg/httpapi/ui-tests/browser --audit-level=high
           pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install --with-deps chromium
           node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
           node --test crates/comitia-http/inspector.test.mjs
@@ -127,6 +132,7 @@ jobs:
       - name: Install browser test dependencies
         run: |
           npm ci --prefix site/browser
+          npm audit --prefix site/browser --audit-level=high
           site/browser/node_modules/.bin/playwright install --with-deps chromium
       - name: Site browser regressions
         run: node --test site/browser/*.test.mjs

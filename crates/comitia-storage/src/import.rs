@@ -102,16 +102,18 @@ async fn copy(source: &mut sqlx::SqliteConnection, store: &Store) -> Result<Valu
     }
     let mut db = store.begin(true).await?;
     let mut counts = json!({});
+    // All identifiers and SQL fragments come from the compiled TABLES allowlist.
+    // Only bound values are read from the snapshot.
     for &(name, columns, select) in TABLES {
         if db
-            .one(&format!("SELECT 1 FROM {name} LIMIT 1"), &[])
+            .one(AssertSqlSafe(format!("SELECT 1 FROM {name} LIMIT 1")), &[])
             .await?
             .is_some()
         {
             return Err(Error::Conflict);
         }
         let count_sql = format!("SELECT COUNT(*) FROM {name}");
-        let mut expected: i64 = sqlx::query_scalar(&count_sql)
+        let mut expected: i64 = sqlx::query_scalar(AssertSqlSafe(count_sql.as_str()))
             .fetch_one(&mut *source)
             .await?;
         if name == "acks" {
@@ -127,8 +129,12 @@ async fn copy(source: &mut sqlx::SqliteConnection, store: &Store) -> Result<Valu
             .join(",");
         let insert = format!("INSERT INTO {name}({columns}) VALUES({fields})");
         let default = format!("SELECT {columns} FROM {name}");
-        let mut rows =
-            sqlx::query(if select.is_empty() { &default } else { select }).fetch(&mut *source);
+        let mut rows = sqlx::query(AssertSqlSafe(if select.is_empty() {
+            default.as_str()
+        } else {
+            select
+        }))
+        .fetch(&mut *source);
         while let Some(row) = rows.try_next().await? {
             let row = Row::Local(row);
             let mut values = Vec::new();
@@ -142,10 +148,11 @@ async fn copy(source: &mut sqlx::SqliteConnection, store: &Store) -> Result<Valu
                 values.push(value);
             }
             let params: Vec<_> = values.iter().map(Option::as_deref).collect();
-            db.insert_import(&insert, &params).await?;
+            db.insert_import(AssertSqlSafe(insert.as_str()), &params)
+                .await?;
         }
         if db
-            .one(&count_sql, &[])
+            .one(AssertSqlSafe(count_sql), &[])
             .await?
             .ok_or(Error::Internal)?
             .num(0)?

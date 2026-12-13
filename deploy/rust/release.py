@@ -107,6 +107,8 @@ def deploy(args):
                 or status.get("format") == "rust" and status.get("verified") is True):
             raise ValueError("incompatible database")
         if args.action == "activate":
+            if key >= version_key("0.1.0-alpha.6"):
+                invoke(*cmd, "doctor")
             link = tmp / "next"
             link.symlink_to(args.version)
             os.replace(link, current)

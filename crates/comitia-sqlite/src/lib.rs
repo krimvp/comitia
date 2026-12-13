@@ -144,10 +144,12 @@ mod tests {
         ] {
             let opts = SqliteConnectOptions::new().filename(&db);
             let mut conn = SqliteConnection::connect_with(&opts).await.unwrap();
-            sqlx::query(&format!("PRAGMA user_version={version}"))
-                .execute(&mut conn)
-                .await
-                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version={version}"
+            )))
+            .execute(&mut conn)
+            .await
+            .unwrap();
             conn.close().await.unwrap();
             let before = fs::read(&db).unwrap();
             assert_eq!(inspect(&db, true).await.unwrap_err(), error);

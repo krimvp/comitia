@@ -2,6 +2,14 @@
 
 This is an alpha deployment for a dedicated test database. Keep any previous deployment separate until the [cutover criteria](../../docs/rust-migration.md) pass. Use a same-host reverse proxy for HTTPS. The daemon binds only to loopback. Restrict access to the proxy, protect its logs, and keep bearer tokens out of URLs and process arguments.
 
+## Release checks
+
+Run `bash deploy/rust/rehearse.sh` from the checkout as an unprivileged user on an isolated Linux test host. In addition to the tools below, install cargo-audit, Grype, Helm 3 and systemd-analyze. Allow the scanners to refresh their databases. The script builds a locked release, stages a bundle signed with a disposable key and checks both pinned images. RustSec vulnerability findings or Grype findings rated high or critical block the rehearsal. Review all warnings. CI also checks both npm lockfiles.
+
+The HTTPS drill runs the packaged daemon and the chart's TLS proxy in the network namespace of a disposable PostgreSQL container. The ports are published only on host loopback. The containers use the test user's nonroot UID to read temporary private bind mounts. The test checks a facilitator post, observer denial, MCP replay, lost database connections, liveness and readiness, graceful restart, de-duplication, revocation and log redaction. The PostgreSQL drill restores a protected dump to a separate database. Other checks exercise SQLite, token validation, telemetry and concurrent writers.
+
+Record the revision, digests, scanner database dates, results and elapsed times with the release. Repeat on the actual signed artifacts before promotion. This test never pushes an image, signs with production keys or contacts a cluster. Docker keeps local build layers.
+
 ## Exercise locally
 
 Run from the repository root on Linux with Python 3.11+, rustup, a C compiler, Docker and OpenSSL. The test creates a temporary PostgreSQL 17 cluster, checks TLS, role separation, migration and activation, and runs the conversation contract suite. It also checks digest failures and rollback refusal. Omit the environment variable to run just the filesystem and signing tests after building. The signing test generates disposable keys.
@@ -35,7 +43,7 @@ Transfer the bundle's four files to the deployment machine. Provision the public
 
 ```sh
 root=$(mktemp -d)
-version=0.1.0-alpha.5
+version=0.1.0-alpha.6
 key=/etc/comitia/release-public.pem
 python3 deploy/rust/release.py --root "$root" --version "$version" stage \
   --bundle /incoming/bundle --trusted-key "$key"
@@ -56,6 +64,8 @@ psql -X -U comitia_migrator -d DATABASE -f deploy/rust/grants.sql
 python3 deploy/rust/release.py --root "$root" --version "$version" activate --config runtime.toml
 ```
 
+From alpha.6, activation also runs `doctor`. In production, the daemon, direct service commands and `doctor` reject schema-owner credentials, missing writes or excess grants on protected tables. Use `db verify` for a schema check with the migrator or a read-only login. Reapply [runtime grants](grants.sql) as the schema owner and run `doctor` as runtime. Independently review inherited roles, ownership and grant options.
+
 Activation verifies the candidate's digest, version, configuration and current database schema before replacing the relative `current` symlink atomically. It neither migrates data nor restarts a process. Runtime grants include read access to the SQLx ledger, insert and read access to audit events, narrow updates for revocations and leases, and deletion only for presence records. The database owner can still change history. Use an independent audit destination for tamper resistance.
 
 4. Only for a fresh empty deployment, provision the owner offline with `"$root/current/comitia-rs" --config runtime.toml bootstrap --name owner`. Inject a one-time `COMITIA_BOOTSTRAP_CREDENTIAL` through a private launcher and capture stdout directly in a new private file with umask 077. Store the returned credential securely. Imported stores already have owners.
@@ -67,7 +77,7 @@ The [unit](comitia-rs.service) expects a traversable release root at `/opt/comit
 
 ## Docker
 
-Build from the verified release directory alone, with an Ubuntu 24.04 compatible Linux binary of the target architecture. The image runs as UID and GID 65532. Mount the runtime TOML and secret read-only, with the secret owned by that UID and readable only by it. A Linux host network makes the loopback listener available to the same-host proxy. For stronger network isolation, run the proxy in the same private network namespace instead. Publishing a bridge port cannot reach a container's loopback-only listener.
+Build from the verified release directory alone, with a glibc Linux binary for the target architecture. The digest-pinned Wolfi image checks the binary during the build. The image runs as UID and GID 65532. Mount the runtime TOML and secret read-only, with the secret owned by that UID and readable only by it. A Linux host network makes the loopback listener available to the same-host proxy. For stronger network isolation, run the proxy in the same private network namespace instead. Publishing a bridge port cannot reach a container's loopback-only listener.
 
 ```sh
 docker build -f deploy/rust/Dockerfile -t "comitia-rs:$version" "$root/$version"

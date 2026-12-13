@@ -1,4 +1,5 @@
 use super::*;
+use comitia_storage::AssertSqlSafe;
 
 mod protocol;
 #[cfg(test)]
@@ -344,7 +345,10 @@ pub(super) async fn append(db: &mut Db, a: &Actor, q: Append) -> Result<Value> {
     let query = format!(
         "{SELECT} WHERE context_id=$1 AND session_id=$2 AND instance_id=$3 AND dedupe_key=$4"
     );
-    if let Some(row) = db.one(&query, &[cid, &a.sid, iid, &n.dedupe_key]).await? {
+    if let Some(row) = db
+        .one(AssertSqlSafe(query), &[cid, &a.sid, iid, &n.dedupe_key])
+        .await?
+    {
         let old = Message::read(row)?;
         if old.body != n.body
             || old.agent_instance != n.agent_instance
@@ -392,7 +396,7 @@ pub(super) async fn get(db: &mut Db, a: &Actor, q: Get) -> Result<Value> {
     require(db, a, &q.context_id, READ).await?;
     let row = db
         .one(
-            &format!("{SELECT} WHERE context_id=$1 AND id=$2"),
+            AssertSqlSafe(format!("{SELECT} WHERE context_id=$1 AND id=$2")),
             &[&q.context_id, &q.message_id],
         )
         .await?
@@ -529,7 +533,7 @@ impl Replay {
             }
         }
         query.push_str(" ORDER BY seq LIMIT 8");
-        db.rows(&query, &args).await
+        db.rows(AssertSqlSafe(query), &args).await
     }
 
     fn matches(&self, sid: &str, m: &Message) -> bool {

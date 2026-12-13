@@ -71,8 +71,11 @@ def main():
         assert not bad, "task-claim: unexpected claim failure: " + "; ".join(bad)
         winner = next(value for rc, value, _ in results if rc == 0)
         def finish(claim):
-            return call(a.binary, db, cred, "task-complete", "--task-id", claim["Task"]["ID"],
-                        "--claim-token", claim["Token"], "--lease-version", str(claim["Task"]["LeaseVersion"]))
+            with tempfile.NamedTemporaryFile(dir=td, mode="w") as token:
+                token.write(claim["Token"])
+                token.flush()
+                return call(a.binary, db, cred, "task-complete", "--task-id", claim["Task"]["ID"],
+                            "--claim-token-file", token.name, "--lease-version", str(claim["Task"]["LeaseVersion"]))
         assert finish(winner)[0] == 0, "winning claim could not complete"
         rc, probe, err = call(a.binary, db, cred, "task-create", "--context-id", cid, "--title", "expiry-probe")
         assert rc == 0, "task-create probe: " + err

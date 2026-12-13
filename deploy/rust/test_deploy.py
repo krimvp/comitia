@@ -1,5 +1,6 @@
 """Portable release checks. Set COMITIA_DEPLOY_BINARY for the disposable Docker/Postgres rehearsal."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -131,13 +132,13 @@ else:
         self.run_release(second, *activate, fail=True)
         self.assertEqual(os.readlink(current), first)
 
-    @unittest.skipUnless(BINARY, "set COMITIA_DEPLOY_BINARY for PostgreSQL, TLS and Docker")
-    def test_database_roles(self):
+    @contextmanager
+    def deployed(self, https=False):
         binary = Path(BINARY).resolve()
         version = json.loads(subprocess.check_output([binary, "version"]))["version"]
         self.stage(version, binary)
         pg = runpy.run_path(REPO / "crates/comitia-postgres/test_postgres.py")
-        with pg["cluster"](self.root, None) as (container, port, sql):
+        with pg["cluster"](self.root, None, https=https) as (container, port, sql):
             pg["enable_tls"](container, self.root, sql)
             sql((HERE / "roles.sql").read_text())
             for role in ["migrator", "runtime"]:
@@ -151,6 +152,20 @@ else:
                     f'production = true\n[database]\nurl_file = "{url}"\n')
             self.run_release(version, "migrate", "--config", self.root / "migrator.toml")
             sql("SET ROLE comitia_migrator;\n" + (HERE / "grants.sql").read_text())
+            # A schema owner can verify the database but must never run the daemon.
+            self.run_release(version, "activate", "--config", self.root / "migrator.toml", fail=True)
+            self.assertFalse((self.root / "current").exists())
+            sql("GRANT comitia_migrator TO comitia_runtime")
+            self.run_release(version, "activate", "--config", self.config, fail=True)
+            sql("REVOKE comitia_migrator FROM comitia_runtime")
+            for permission, table in [("UPDATE (body)", "messages"), ("DELETE", "audit_events"),
+                                      ("INSERT", "_sqlx_migrations")]:
+                sql(f"GRANT {permission} ON comitia.{table} TO comitia_runtime")
+                self.run_release(version, "activate", "--config", self.config, fail=True)
+                sql(f"REVOKE {permission} ON comitia.{table} FROM comitia_runtime")
+            sql("REVOKE INSERT ON comitia.messages FROM comitia_runtime")
+            self.run_release(version, "activate", "--config", self.config, fail=True)
+            sql("GRANT INSERT ON comitia.messages TO comitia_runtime")
             self.run_release(version, "activate", "--config", self.config)
             self.run_release(version, "migrate", "--config", self.config, fail=True)
             for table, denied in [("_sqlx_migrations", "INSERT,UPDATE,DELETE,TRUNCATE"),
@@ -158,6 +173,17 @@ else:
                                   ("messages", "UPDATE,DELETE,TRUNCATE")]:
                 self.assertEqual(sql(f"SELECT has_table_privilege('comitia_runtime',"
                                      f"'comitia.{table}', '{denied}')"), "f")
+            yield pg["docker"], container, sql
+
+    @unittest.skipUnless(BINARY, "set COMITIA_DEPLOY_BINARY for PostgreSQL, TLS and Docker")
+    def test_https_recovery(self):
+        rehearsal = runpy.run_path(HERE / "https_rehearsal.py")
+        with self.deployed(https=True) as backend:
+            rehearsal["exercise"](self.root, *backend)
+
+    @unittest.skipUnless(BINARY, "set COMITIA_DEPLOY_BINARY for PostgreSQL, TLS and Docker")
+    def test_database_roles(self):
+        with self.deployed():
             subprocess.run([sys.executable, REPO / "tests/conformance/run.py", "--binary",
                             self.root / "current/comitia-rs", "--postgres-url-file",
                             self.root / "runtime.url"], check=True, timeout=90)

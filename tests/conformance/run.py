@@ -220,6 +220,29 @@ def pressure(binary, home, database, owner, context_id):
     print("12 writers, 1200 messages, 120 retries, revocation and restart passed")
 
 
+def inherited_guidance(post, owner, parent, human, session):
+    """Removing direct guidance must leave only inherited reading rights."""
+    child = post(owner, "contexts/create-child", child_context={
+        "parent_context_id": parent, "parent_readable": True, "name": "review notes"
+    })["context"]["id"]
+    grant = post(owner, "contexts/assign", context_id=child, session_id=session,
+                 role="facilitator", ttl_seconds=120)["grant"]
+    note = {"body": "Please review", "dedupe_key": "guidance"}
+    post(human, "messages/append", context_id=child, message=note)
+    for extra in ({"recipient_instances": ["agent"]},
+                  {"envelope": {"schema": "comitia.discussion.v1", "payload": {}}}):
+        post(human, "messages/append", context_id=child, message={**note, **extra}, error="forbidden")
+    post(owner, "grants/revoke", grant_id=grant["id"])
+    post(human, "messages/append", context_id=child, message=note, error="forbidden")
+    access = post(human, "contexts/access", context_id=child)
+    check(access["can_post"] is False and access["grants"] == [], "inherited read only")
+    check(len(post(human, "messages/replay", context_id=child)["messages"]) == 1, "inherited replay")
+    check(child not in {c["id"] for c in post(human, "contexts/list")["contexts"]},
+          "revoked grant cannot keep inherited child in direct listing")
+    post(owner, "messages/append", context_id=child, message={
+        **note, "recipient_session_ids": [session]}, error="invalid")
+
+
 def scenario(binary, home, database=("--db", "fixture.db"), import_v1=False, stress=False):
     target = database
     if import_v1:
@@ -287,6 +310,7 @@ def scenario(binary, home, database=("--db", "fixture.db"), import_v1=False, str
             post(human, "messages/ack", context_id=one, after=1)
             check(post(owner, "messages/cursor", context_id=one)["cursor"] == 0, "cursor isolation")
             check_mcp(server, human, one)
+            inherited_guidance(post, owner, one, human, session)
 
             role = {"session_id": session, "role": "facilitator", "ttl_seconds": 300}
             post(owner, "contexts/assign", context_id=one, **role, error="conflict")

@@ -2,6 +2,7 @@
 //! the database writer lock before checking credentials or evaluating grants.
 use chrono::{DateTime, SecondsFormat, Utc};
 use comitia_config::{Config, Database};
+pub use sqlx::AssertSqlSafe;
 use sqlx::{Postgres, Row as _, Sqlite, Transaction, TypeInfo, ValueRef};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 use std::sync::Arc;
@@ -78,6 +79,26 @@ fn check_history(
     }
 }
 
+// Independent CLI processes cannot share the in-process writer queue.
+// Retry only SQLITE_BUSY while acquiring the reserved lock. No statement in
+// the transaction, including COMMIT, may be replayed automatically.
+async fn sqlite_writer(pool: &sqlx::SqlitePool) -> Result<Transaction<'static, Sqlite>> {
+    use tokio::time::{Duration, sleep, timeout};
+
+    timeout(Duration::from_secs(15), async {
+        loop {
+            match pool.begin_with("BEGIN IMMEDIATE").await {
+                Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("5") => {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                result => return result.map_err(Error::from),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Internal)?
+}
+
 impl Store {
     pub async fn open(cfg: &Config, create: bool) -> std::result::Result<Self, &'static str> {
         match &cfg.database {
@@ -101,9 +122,11 @@ impl Store {
         };
         let inner = match self {
             Store::Local(pool, _) => {
-                let mut tx = pool
-                    .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
-                    .await?;
+                let mut tx = if write {
+                    sqlite_writer(pool).await?
+                } else {
+                    pool.begin().await?
+                };
                 // Establish the snapshot before taking the request timestamp.
                 let ledger = sqlx::query_as(LEDGER)
                     .bind(comitia_sqlite::expected_history().count() as i64 + 1)
@@ -206,8 +229,12 @@ impl Row {
 
 // Only static SQL uses the ts($N) marker. Bound values never enter the SQL
 // string. PostgreSQL stores typed instants, SQLite stores UTC RFC3339.
-fn statement(sql: &str, pg: bool) -> String {
-    sql.replace("ts($", if pg { "timestamptz($" } else { "($" })
+fn statement(sql: impl sqlx::SqlSafeStr, pg: bool) -> AssertSqlSafe<String> {
+    let sql = sql.into_sql_str();
+    AssertSqlSafe(
+        sql.as_str()
+            .replace("ts($", if pg { "timestamptz($" } else { "($" }),
+    )
 }
 
 macro_rules! query {
@@ -215,7 +242,7 @@ macro_rules! query {
         match &mut $self.inner {
             Tx::Local(tx) => {
                 let sql = statement($sql, false);
-                let mut q = sqlx::query(&sql);
+                let mut q = sqlx::query(sql);
                 for a in $args {
                     q = q.bind(*a)
                 }
@@ -224,7 +251,7 @@ macro_rules! query {
             }
             Tx::Remote(tx) => {
                 let sql = statement($sql, true);
-                let mut q = sqlx::query(&sql);
+                let mut q = sqlx::query(sql);
                 for a in $args {
                     q = q.bind(*a)
                 }
@@ -253,16 +280,24 @@ impl Db {
     pub fn is_postgres(&self) -> bool {
         matches!(self.inner, Tx::Remote(_))
     }
-    pub async fn exec(&mut self, sql: &str, params: &[&str]) -> Result<u64> {
+    pub async fn exec(&mut self, sql: impl sqlx::SqlSafeStr, params: &[&str]) -> Result<u64> {
         query!(self, sql, params, execute, changed)
     }
-    async fn insert_import(&mut self, sql: &str, params: &[Option<&str>]) -> Result<u64> {
+    async fn insert_import(
+        &mut self,
+        sql: impl sqlx::SqlSafeStr,
+        params: &[Option<&str>],
+    ) -> Result<u64> {
         query!(self, sql, params, execute, changed)
     }
-    pub async fn rows(&mut self, sql: &str, params: &[&str]) -> Result<Vec<Row>> {
+    pub async fn rows(&mut self, sql: impl sqlx::SqlSafeStr, params: &[&str]) -> Result<Vec<Row>> {
         query!(self, sql, params, fetch_all, many)
     }
-    pub async fn one(&mut self, sql: &str, params: &[&str]) -> Result<Option<Row>> {
+    pub async fn one(
+        &mut self,
+        sql: impl sqlx::SqlSafeStr,
+        params: &[&str],
+    ) -> Result<Option<Row>> {
         query!(self, sql, params, fetch_optional, single)
     }
     pub async fn commit(self) -> Result<()> {
@@ -282,6 +317,46 @@ mod tests {
     use super::*;
     use futures_util::poll;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn independent_writers_survive_a_busy_begin() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("busy.db");
+        let primary = Store::open(
+            &Config {
+                database: Database::Sqlite { path: path.clone() },
+                production: false,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        // Another process has a separate pool and cannot share our writer queue.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .busy_timeout(Duration::from_millis(5)),
+            )
+            .await
+            .unwrap();
+        let other = Store::Local(pool, Default::default());
+        let first = primary.begin(true).await.unwrap();
+        let second = other.begin(true);
+        tokio::pin!(second);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut second)
+                .await
+                .is_err()
+        );
+        first.commit().await.unwrap();
+        let transaction = tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .unwrap()
+            .unwrap();
+        transaction.commit().await.unwrap();
+    }
 
     #[tokio::test]
     async fn queued_sqlite_writers_keep_read_capacity_and_do_not_overtake() {

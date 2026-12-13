@@ -61,7 +61,17 @@ pub fn read_secret(path: &std::path::Path) -> Result<String, Failure> {
 
 async fn service(config: &Config, policy: Option<&std::path::Path>) -> Result<Service, Failure> {
     let verifier = policy.map(comitia_identity::Verifier::load).transpose()?;
-    let service = Service::new(Store::open(config, false).await?);
+    let store = Store::open(config, false).await?;
+    if config.production
+        && let Store::Remote(pool) = &store
+    {
+        let mut connection = pool
+            .acquire()
+            .await
+            .map_err(|_| "cannot check runtime role")?;
+        comitia_postgres::check_runtime(&mut connection).await?;
+    }
+    let service = Service::new(store);
     Ok(match verifier {
         Some(v) => service.with_identity(v),
         None => service,

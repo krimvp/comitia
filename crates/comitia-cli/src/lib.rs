@@ -186,7 +186,15 @@ async fn operator(cli: Cli) -> Result<Value, &'static str> {
         }
         Command::Db(command) => database(&config, command).await,
         Command::Doctor => {
-            let check = database(&config, DbCommand::Verify).await?;
+            if let Some(path) = cli.identity_policy {
+                comitia_identity::Verifier::load(&path)?;
+            }
+            let check = match &config.database {
+                Database::Postgres { url_file } if config.production => {
+                    comitia_postgres::run(url_file, true, Action::VerifyRuntime).await?
+                }
+                _ => database(&config, DbCommand::Verify).await?,
+            };
             Ok(json!({"version":version, "config":config.redacted(), "database":check}))
         }
         _ => unreachable!(),

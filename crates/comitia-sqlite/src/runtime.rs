@@ -56,7 +56,7 @@ async fn history(conn: &mut SqliteConnection) -> Result<usize, &'static str> {
     if app != APP
         || v != FENCE
         || conn
-            .dirty_version()
+            .dirty_version(&SCHEMA.table_name)
             .await
             .map_err(|_| INCOMPATIBLE)?
             .is_some()
@@ -64,7 +64,7 @@ async fn history(conn: &mut SqliteConnection) -> Result<usize, &'static str> {
         return Err(INCOMPATIBLE);
     }
     let applied = conn
-        .list_applied_migrations()
+        .list_applied_migrations(&SCHEMA.table_name)
         .await
         .map_err(|_| INCOMPATIBLE)?;
     if applied.len() < 4
@@ -80,11 +80,14 @@ async fn history(conn: &mut SqliteConnection) -> Result<usize, &'static str> {
         .await
         .map_err(|_| INCOMPATIBLE)?;
     model
-        .ensure_migrations_table()
+        .ensure_migrations_table(&SCHEMA.table_name)
         .await
         .map_err(|_| INCOMPATIBLE)?;
     for migration in SCHEMA.iter().take(applied.len()) {
-        model.apply(migration).await.map_err(|_| INCOMPATIBLE)?;
+        model
+            .apply(&SCHEMA.table_name, migration)
+            .await
+            .map_err(|_| INCOMPATIBLE)?;
     }
     if super::recovery::catalog(&mut model).await? != super::recovery::catalog(conn).await? {
         return Err(INCOMPATIBLE);
@@ -119,7 +122,9 @@ pub async fn migrate(path: &Path) -> Result<Value, &'static str> {
         .map_err(|_| UNREADABLE)?;
     let count = history(&mut tx).await?;
     for migration in SCHEMA.iter().skip(count) {
-        tx.apply(migration).await.map_err(|_| INCOMPATIBLE)?;
+        tx.apply(&SCHEMA.table_name, migration)
+            .await
+            .map_err(|_| INCOMPATIBLE)?;
     }
     validate(&mut tx).await?;
     check_integrity(&mut tx).await?;
@@ -160,19 +165,21 @@ pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str>
     let mut conn = pool.acquire().await.map_err(|_| UNREADABLE)?;
     if create {
         let mut tx = conn.begin().await.map_err(|_| UNREADABLE)?;
-        sqlx::query(&format!("PRAGMA user_version={FENCE}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version={FENCE}")))
             .execute(&mut *tx)
             .await
             .map_err(|_| INCOMPATIBLE)?;
-        sqlx::query(&format!("PRAGMA application_id={APP}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA application_id={APP}")))
             .execute(&mut *tx)
             .await
             .map_err(|_| INCOMPATIBLE)?;
-        tx.ensure_migrations_table()
+        tx.ensure_migrations_table(&SCHEMA.table_name)
             .await
             .map_err(|_| INCOMPATIBLE)?;
         for migration in SCHEMA.iter() {
-            tx.apply(migration).await.map_err(|_| INCOMPATIBLE)?;
+            tx.apply(&SCHEMA.table_name, migration)
+                .await
+                .map_err(|_| INCOMPATIBLE)?;
         }
         tx.commit().await.map_err(|_| UNREADABLE)?;
     }
@@ -233,15 +240,17 @@ mod tests {
         let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
             .await
             .unwrap();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version={FENCE}; PRAGMA application_id={APP};"
-        ))
+        )))
         .execute(&mut conn)
         .await
         .unwrap();
-        conn.ensure_migrations_table().await.unwrap();
+        conn.ensure_migrations_table(&SCHEMA.table_name)
+            .await
+            .unwrap();
         for migration in SCHEMA.iter().take(4) {
-            conn.apply(migration).await.unwrap();
+            conn.apply(&SCHEMA.table_name, migration).await.unwrap();
         }
         sqlx::raw_sql("INSERT INTO principals VALUES ('p','example',1,'2026-01-01T00:00:00Z');
           INSERT INTO sessions VALUES ('s','p',NULL,'hash','2027-01-01T00:00:00Z',NULL,'2026-01-01T00:00:00Z');

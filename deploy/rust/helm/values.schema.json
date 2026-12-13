@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "image", "proxyImage", "runtimeSecret", "tlsSecret", "databaseCA", "identityPolicy",
+    "databaseCIDRs", "databasePort", "collectorHost", "collectorPort", "collectorCIDRs"
+  ],
+  "properties": {
+    "image": {"$ref": "#/definitions/image"},
+    "proxyImage": {"$ref": "#/definitions/image"},
+    "runtimeSecret": {"$ref": "#/definitions/secret"},
+    "tlsSecret": {"$ref": "#/definitions/secret"},
+    "databaseCA": {"type": "boolean"},
+    "identityPolicy": {"type": "boolean"},
+    "databaseCIDRs": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/definitions/cidr"}
+    },
+    "databasePort": {"$ref": "#/definitions/port"},
+    "collectorHost": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+    },
+    "collectorPort": {"$ref": "#/definitions/port"},
+    "collectorCIDRs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/definitions/cidr"}
+    }
+  },
+  "definitions": {
+    "image": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"
+    },
+    "secret": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+    },
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "cidr": {
+      "type": "string",
+      "oneOf": [
+        {"pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$"},
+        {"pattern": "^[a-fA-F0-9:]*:[a-fA-F0-9:]*/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$"}
+      ]
+    }
+  }
+}

@@ -493,3 +493,78 @@ async fn audit_scopes_delegation_revocation_and_system_events() {
         Some(Error::Invalid)
     );
 }
+
+#[tokio::test]
+async fn session_lineage_limits_native_federated_and_indirect_authority() {
+    let f = Fixture::new().await;
+    let issued = f.observer().await;
+    let sid = issued["grant"]["session_id"].as_str().unwrap();
+    let raw = issued["token"].as_str().unwrap();
+    let mut db = f.svc.0.begin(true).await.unwrap();
+    let owner = authenticate(&mut db, &f.owner).await.unwrap();
+    let deadline = (db.now + chrono::Duration::minutes(20)).timestamp() as u64;
+    let end = db.now + chrono::Duration::minutes(1);
+
+    // Rehearse a restored chain where the recorded parent was shortened or
+    // revoked but the child row and an independently issued grant survived.
+    db.exec("INSERT INTO sessions(id,principal_id,parent_id,token_hash,expires_at,created_at)
+        SELECT 'intermediate',principal_id,parent_id,$1,ts($2),created_at FROM sessions WHERE id=$3",
+        &[&crate::hash(&crate::token()),&timestamp(end),sid]).await.unwrap();
+    db.exec(
+        "UPDATE sessions SET parent_id='intermediate' WHERE id=$1",
+        &[sid],
+    )
+    .await
+    .unwrap();
+    assert_eq!(authenticate(&mut db, raw).await.unwrap().expires, end);
+    assert_eq!(
+        federated(&mut db, sid.into(), deadline)
+            .await
+            .unwrap()
+            .expires,
+        end
+    );
+    assert!(has_direct(&mut db, sid, &f.cid, READ).await.unwrap());
+    db.exec(
+        "UPDATE sessions SET revoked_at=ts($1) WHERE id='intermediate'",
+        &[&timestamp(db.now)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        authenticate(&mut db, raw).await.err(),
+        Some(Error::Unauthenticated)
+    );
+    assert_eq!(
+        federated(&mut db, sid.into(), deadline).await.err(),
+        Some(Error::Unauthenticated)
+    );
+    assert!(!has_direct(&mut db, sid, &f.cid, READ).await.unwrap());
+    assert!(has_direct(&mut db, &owner.sid, &f.cid, READ).await.unwrap());
+    let assign = json!({"session_id":sid,"context_id":f.cid,"role":"facilitator","ttl_seconds":20});
+    assert_eq!(
+        dispatch(&mut db, &owner, "contexts/assign", assign)
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    let grant = json!({"grant":{"session_id":sid,"context_id":f.cid,"permissions":READ,
+                              "expires_at":timestamp(end)}});
+    assert_eq!(
+        dispatch(&mut db, &owner, "grants/create", grant)
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    db.exec(
+        "UPDATE sessions SET revoked_at=NULL,parent_id=$1 WHERE id='intermediate'",
+        &[sid],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        authenticate(&mut db, raw).await.err(),
+        Some(Error::Unauthenticated)
+    );
+    assert!(!has_direct(&mut db, sid, &f.cid, READ).await.unwrap());
+}

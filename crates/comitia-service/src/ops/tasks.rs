@@ -1,6 +1,7 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Duration;
+use comitia_storage::AssertSqlSafe;
 use subtle::ConstantTimeEq;
 
 const SELECT: &str = "SELECT id,context_id,title,body,status,lease_owner_session_id,lease_instance,lease_label,
@@ -153,7 +154,7 @@ impl Task {
 
 async fn load(db: &mut Db, id: &str) -> Result<Task> {
     let row = db
-        .one(&format!("{SELECT} WHERE id=$1"), &[id])
+        .one(AssertSqlSafe(format!("{SELECT} WHERE id=$1")), &[id])
         .await?
         .ok_or(Error::Forbidden)?;
     Task::read(row)
@@ -384,7 +385,7 @@ pub(super) async fn list(db: &mut Db, a: &Actor, mut q: List) -> Result<Value> {
     let more = 'page: loop {
         let rows = db
             .rows(
-                &query,
+                AssertSqlSafe(query.as_str()),
                 &[&q.context_id, &q.status, &cursor.created_at, &cursor.id],
             )
             .await?;

@@ -68,7 +68,7 @@ pub(super) async fn assign(db: &mut Db, a: &Actor, req: Assign) -> Result<Value>
     }
     let mut out = json!({});
     let sid = if req.session_id.is_empty() {
-        check_depth(db, &a.sid).await?;
+        a.check_delegation_depth()?;
         let p = principal(db, name).await?;
         let (sid, raw) = session(db, &p, &a.sid, expires).await?;
         if !req.federated_only {
@@ -77,17 +77,14 @@ pub(super) async fn assign(db: &mut Db, a: &Actor, req: Assign) -> Result<Value>
         sid
     } else {
         let sid = req.session_id;
-        let target=db.one(
-            "SELECT s.expires_at,s.revoked_at,p.admin FROM sessions s JOIN principals p ON p.id=s.principal_id
-             WHERE s.id=$1",&[&sid]).await?.ok_or(Error::NotFound)?;
-        let end = parse_time(&target.text(0)?)?;
-        if end <= db.now || target.optional(1)?.is_some() || target.num(2)? != 0 {
+        let target = session_actor(db, Lookup::GrantTarget { admin: a.admin }, &sid).await?;
+        if target.admin {
             return Err(Error::Forbidden);
         }
         if !direct(db, &sid, cid).await?.is_empty() {
             return Err(Error::Conflict);
         }
-        expires = expires.min(end);
+        expires = expires.min(target.expires);
         sid
     };
     out["grant"] = issue(db, a, &sid, cid, permissions, expires, "")
@@ -115,22 +112,6 @@ pub(super) async fn create(db: &mut Db, actor: &Actor, req: Name) -> Result<Valu
     actor.require_admin()?;
     let pid = principal(db, &req.name).await?;
     Ok(json!({"principal":principal_json(db,&pid,&req.name)}))
-}
-
-async fn check_depth(db: &mut Db, sid: &str) -> Result<()> {
-    let mut cursor = sid.to_owned();
-    for _ in 0..MAX_DELEGATION {
-        let parent = db
-            .one("SELECT parent_id FROM sessions WHERE id=$1", &[&cursor])
-            .await?
-            .ok_or(Error::Invalid)?
-            .optional(0)?;
-        let Some(next) = parent else {
-            return Ok(());
-        };
-        cursor = next;
-    }
-    Err(Error::Invalid)
 }
 
 async fn session(
@@ -343,7 +324,7 @@ pub(super) async fn delegate(db: &mut Db, a: &Actor, req: DelegateRequest) -> Re
     if expires > a.expires {
         return Err(Error::Forbidden);
     }
-    check_depth(db, &a.sid).await?;
+    a.check_delegation_depth()?;
     // The delegate must derive authority from pre-existing grants, including
     // when the issuer is an administrator. Any failure rolls back issuance.
     let pid = principal(db, &name).await?;
@@ -406,28 +387,14 @@ pub(super) async fn grant(db: &mut Db, a: &Actor, req: GrantRequest) -> Result<V
         .await?
         .ok_or(absent)?
         .text(0)?;
-    let target = db
-        .one(
-            "SELECT parent_id,expires_at,revoked_at FROM sessions WHERE id=$1",
-            &[&sid],
-        )
-        .await?
-        .ok_or(absent)?;
+    let target = session_actor(db, Lookup::GrantTarget { admin: a.admin }, &sid).await?;
     if !a.admin
-        && target.optional(0)?.as_ref() != Some(&a.sid)
+        && target.parent_id.as_ref() != Some(&a.sid)
         && !workspace_member(db, &sid, &wid).await?
     {
         return Err(Error::Forbidden);
     }
-    if target.optional(2)?.is_some() {
-        return Err(Error::Forbidden);
-    }
-    let expires = expiry(
-        db,
-        permissions,
-        &expires_at,
-        a.expires.min(parse_time(&target.text(1)?)?),
-    )?;
+    let expires = expiry(db, permissions, &expires_at, a.expires.min(target.expires))?;
     let parent = if a.admin {
         ""
     } else {
