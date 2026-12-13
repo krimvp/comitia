@@ -64,6 +64,8 @@ jobs:
             -ldflags "-X github.com/krimvp/comitia/pkg/comitia.Revision=$COMITIA_REVISION -X github.com/krimvp/comitia/pkg/comitia.Dirty=$COMITIA_DIRTY" \
             -o dist/comitia ./cmd/comitia
           (cd dist && sha256sum comitia > comitia.sha256)
+      - name: Exercise public CLI, REST and MCP compatibility
+        run: python3 tests/conformance/run.py --binary "$PWD/dist/comitia"
       - name: Multi-process stress (3 runs)
         run: for run in 1 2 3; do python3 scripts/stress_agents.py --binary "$PWD/dist/comitia" --workers 12 --messages 100 >> dist/stress.json || exit 1; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

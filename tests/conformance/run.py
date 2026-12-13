@@ -1,0 +1,224 @@
+"""Black-box compatibility scenarios for a Comitia server and CLI binary."""
+
+import argparse
+from contextlib import contextmanager
+import http.client
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+import traceback
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+@contextmanager
+def serve(binary, home):
+    # Let the OS assign a free port. Read the bound address without forwarding
+    # diagnostics or sending credentials to an unrelated process on a fixed port.
+    with tempfile.NamedTemporaryFile(dir=home) as log:
+        proc = subprocess.Popen(
+            [binary, "--db", "fixture.db", "serve", "--listen", "127.0.0.1:0"],
+            cwd=home, env={"HOME": home}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            deadline = time.monotonic() + 15
+            while proc.poll() is None and time.monotonic() < deadline:
+                match = re.search(rb'listen="127\.0\.0\.1:(\d+)"', Path(log.name).read_bytes())
+                if match:
+                    yield Server(binary, home, int(match[1]))
+                    return
+                time.sleep(0.025)
+            raise AssertionError("serve did not announce a loopback listener")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("serve failed to shut down") from None
+        check(proc.returncode == 0, "serve shutdown failed")
+
+
+class Server:
+    def __init__(self, binary, home, port):
+        self.binary = binary
+        self.home = home
+        self.port = port
+
+    def cli(self, token, *args, stdin="", exit_code=0):
+        proc = subprocess.run(
+            [self.binary, "--server-url", f"http://127.0.0.1:{self.port}", *args],
+            env={"HOME": self.home, "COMITIA_CREDENTIAL": token}, cwd=self.home,
+            input=stdin, text=True, capture_output=True, timeout=15,
+        )
+        check(proc.returncode == exit_code, f"{args[0]} expected exit {exit_code}")
+        return proc.stdout
+
+    def post(self, token, route, *, error=None, canonical=True, **body):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if canonical:
+            headers["X-Comitia-Wire"] = "canonical"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/v1/" + route, json.dumps(body), headers)
+            res = conn.getresponse()
+            data = json.loads(res.read())
+        finally:
+            conn.close()
+        expected = {None: 200, "invalid": 400, "unauthenticated": 401, "forbidden": 403,
+                    "not_found": 404, "conflict": 409, "stale_claim": 409}[error]
+        check(res.status == expected, f"{route} expected {expected}, got {res.status}")
+        check(res.headers.get("Cache-Control") == "no-store", f"{route} cache policy")
+        check(res.headers.get("X-Request-ID"), f"{route} request ID")
+        if error:
+            check(data["code"] == error, f"{route} expected {error}")
+            check(data["request_id"] == res.headers["X-Request-ID"], f"{route} correlation")
+            if expected == 401:
+                check(res.headers.get("WWW-Authenticate", "").startswith("Bearer "), "challenge")
+        elif canonical:
+            check(res.headers.get("X-Comitia-Wire") == "canonical", f"{route} negotiation")
+        return data
+
+
+def check_mcp(server, token, context_id):
+    protocol = "2025-06-18"
+    requests = [
+        {"id": 1, "method": "initialize", "params": {
+            "protocolVersion": protocol, "capabilities": {},
+            "clientInfo": {"name": "conformance", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list"},
+        {"id": 3, "method": "tools/call", "params": {
+            "name": "message_cursor", "arguments": {"context_id": context_id}}},
+        {"id": 4, "method": "tools/call", "params": {
+            "name": "send_message", "arguments": {
+                "context_id": context_id, "body": "denied", "dedupe_key": "denied"}}},
+    ]
+    stdin = "".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests)
+    output = server.cli(token, "mcp", stdin=stdin)
+    check(token not in output, "credential in MCP response")
+    replies = [json.loads(line) for line in output.splitlines()]
+    result = {r["id"]: r["result"] for r in replies}
+    check(len(replies) == 4 and result[1]["protocolVersion"] == protocol, "MCP negotiation")
+    names = {t["name"] for t in result[2]["tools"]}
+    check({"message_cursor", "send_message", "replay_messages"} <= names, "MCP tools")
+    check(result[3]["structuredContent"]["result"]["sequence"] == 1, "MCP cursor")
+    check(result[4]["isError"] is True, "MCP observer write")
+
+
+def scenario(binary, home):
+    boot = subprocess.run(
+        [binary, "--db", "fixture.db", "bootstrap", "--name", "owner"],
+        cwd=home, env={"HOME": home, "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+    )
+    check(boot.returncode == 0, "bootstrap failed")
+    owner = json.loads(boot.stdout)["credential"]["Token"]
+    with serve(binary, home) as server:
+        post = server.post
+        post(None, "contexts/list", error="unauthenticated")
+        post("invalid", "contexts/list", error="unauthenticated")
+        post(owner, "bootstrap", error="not_found")
+        post(owner, "contexts/list", unknown=True, error="invalid")
+        workspace = post(owner, "workspaces/create", name="pilot")["workspace"]["id"]
+
+        def create(name):
+            context = {"workspace_id": workspace, "name": name}
+            return post(owner, "contexts/create", create_context=context)["context"]["id"]
+
+        one, two = create("review"), create("release")
+        admin = post(owner, "contexts/access", context_id=one)
+        check(admin["admin"] is True, "owner access")
+        assigned = post(owner, "contexts/assign", context_id=one, name="human",
+                        role="observer", ttl_seconds=600)
+        human = assigned["token"]
+        access = post(human, "contexts/access", context_id=one)
+        session = access["session_id"]
+        check(access["admin"] is False and access["can_post"] is False and
+              access["grants"] == [assigned["grant"]], "observer permissions")
+        visible = post(human, "contexts/list")["contexts"]
+        check([c["id"] for c in visible] == [one], "conversation isolation")
+        post(human, "contexts/assign", context_id=one, name="other", role="observer",
+             ttl_seconds=60, error="forbidden")
+        post(human, "messages/replay", context_id=two, error="forbidden")
+        server.cli(human, "replay", "--context-id", two, exit_code=4)
+        note = {"body": "Please pause", "dedupe_key": "pause",
+                "recipient_session_ids": [admin["session_id"]]}
+        post(human, "messages/append", context_id=one, message=note, error="forbidden")
+        seen = post(owner, "messages/append", context_id=one,
+                    message={"dedupe_key": "one", "body": "review"})["message"]
+        check(post(human, "messages/replay", context_id=one)["messages"] == [seen], "read")
+        legacy = post(human, "messages/replay", context_id=one, canonical=False)
+        check(legacy["messages"][0]["ID"] == seen["id"], "legacy response spelling")
+        post(human, "messages/ack", context_id=one, after=1)
+        check(post(owner, "messages/cursor", context_id=one)["cursor"] == 0, "cursor isolation")
+        check_mcp(server, human, one)
+
+        role = {"session_id": session, "role": "facilitator", "ttl_seconds": 300}
+        post(owner, "contexts/assign", context_id=one, **role, error="conflict")
+        assignment = post(owner, "contexts/assign", context_id=two, **role)
+        check("token" not in assignment, "existing session must keep its credential")
+        post(human, "tasks/create", context_id=two, task={"title": "denied"}, error="forbidden")
+        post(human, "messages/append", context_id=two, message={
+            **note, "agent_instance": {"id": "worker"}}, error="forbidden")
+        guidance = post(human, "messages/append", context_id=two, message=note)["message"]
+        check(guidance["session_id"] == session and guidance["body"] == note["body"] and
+              guidance["envelope"]["recipient_session_ids"] == note["recipient_session_ids"],
+              "guidance attribution and routing")
+        task = post(owner, "tasks/create", context_id=one, task={"title": "restart"})["task"]
+        claim = {"task_id": task["id"], "operation_id": "attempt", "lease_seconds": 300}
+        old = post(owner, "tasks/claim", **claim)["claim"]
+
+    with serve(binary, home) as server:
+        post = server.post
+        cursor = server.cli(human, "cursor", "--context-id", one)
+        check(json.loads(cursor)["sequence"] == 1, "durable cursor")
+        retry = post(human, "messages/append", context_id=two, message=note)
+        check(retry["message"] == guidance, "dedupe after restart")
+        post(human, "messages/append", context_id=two, message={**note, "body": "changed"},
+             error="conflict")
+        replay = post(owner, "messages/replay", context_id=two)
+        check(replay["messages"] == [guidance], "exactly one guidance message")
+
+        fresh = post(owner, "tasks/claim", **claim)["claim"]
+        check(fresh["task"] == old["task"] and fresh["token"] != old["token"], "claim rotation")
+        finish = {"task_id": task["id"], "lease_version": old["task"]["lease_version"]}
+        post(owner, "tasks/complete", **finish, claim_token=old["token"], error="stale_claim")
+        done = post(owner, "tasks/complete", **finish, claim_token=fresh["token"])
+        check(done["task"]["status"] == "completed", "completion by current holder")
+
+        grant = assignment["grant"]["id"]
+        post(human, "grants/revoke", grant_id=grant, error="forbidden")
+        post(owner, "grants/revoke", grant_id=grant)
+        post(human, "messages/append", context_id=two, message=note, error="forbidden")
+        post(human, "messages/replay", context_id=two, error="forbidden")
+        post(human, "contexts/get", context_id=one)
+        post(owner, "sessions/revoke", session_id=session)
+        post(human, "contexts/get", context_id=one, error="unauthenticated")
+        server.cli(human, "replay", "--context-id", one, exit_code=3)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory(prefix="comitia-contract-") as home:
+            scenario(args.binary.resolve(strict=True), home)
+    except Exception as exc:
+        # Never print a server-supplied value, diagnostic, response or traceback.
+        reason = str(exc) if isinstance(exc, AssertionError) else type(exc).__name__
+        lines = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__]
+        raise SystemExit(f"Conformance failed at lines {'/'.join(lines)}: {reason}") from None
+    print("Conformance passed for CLI, REST, MCP, access control, replay and restart fencing")
