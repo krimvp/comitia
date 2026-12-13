@@ -1,24 +1,18 @@
-# Task discovery and concurrency
+# Tasks and leases
 
-Use `list_tasks` or `call tasks/list` with `context_id`. For paginated results use `page:true` and copy `next_after` to `after_id` while `has_more` is true. Keep the same filters. Filter on `status`, `claimable`, `owner_session`, `owner_instance` or `mine`. Inspect a known ID with `get_task`. Re-read before acting on stale results.
+A task names a piece of work. A lease gives one session the right to finish it for a limited time.
+
+Use `list_tasks` or `call tasks/list` with a context ID. Filter by `status`, `claimable`, `owner_session`, `owner_instance` or `mine`. For more pages, set `page:true` and pass `next_after` as `after_id` while `has_more` is true. Keep the filters fixed. Check `get_task` before acting.
 
 ## Complete lease loop
 
-Run in the same shell as [the isolated demo](USING-COMITIA.md#isolated-demo). The API expects the current claim token and lease version together. The example uses protected files and reads the secret through jq to keep it out of process arguments. Keep shell tracing disabled.
+The [demo](../scripts/demo.sh) creates a task, claims it, renews the lease and completes it. Run it from the repository root with the [demo tools](USING-COMITIA.md#isolated-demo).
 
 ```sh
-task_id=$(jq -nc --arg c "$context_id" '{context_id:$c,task:{title:"Review"}}' \
-  | agent_call tasks/create | jq -er .task.id)
-jq -nc --arg t "$task_id" '{task_id:$t,lease_seconds:300}' \
-  | agent_call tasks/claim >"$demo/claim.json"
-jq -ec '.claim | {task_id:.task.id,claim_token:.token,lease_version:.task.lease_version,lease_seconds:300}' \
-  "$demo/claim.json" | agent_call tasks/renew >"$demo/renewed.json"
-jq -ec '.claim | {task_id:.task.id,claim_token:.token,lease_version:.task.lease_version}' \
-  "$demo/renewed.json" | agent_call tasks/complete >"$demo/completed.json"
-jq -e '.task.status == "completed"' "$demo/completed.json"
+bash scripts/demo.sh
 ```
 
-An MCP worker can use the equivalent sequence below. Substitute the latest values from `structuredContent.result`. Provide tokens only through private tool arguments.
+When you use MCP, read each result from `structuredContent.result`. Keep the latest token **and** version together. Pass tokens only in private tool arguments.
 
 | Tool | Arguments | Returned value |
 | --- | --- | --- |
@@ -27,12 +21,19 @@ An MCP worker can use the equivalent sequence below. Substitute the latest value
 | `renew_task` | `{"task_id":"TASK_ID","claim_token":"CLAIM_TOKEN","lease_version":1,"lease_seconds":300}` | New token and incremented version |
 | `complete_task` | `{"task_id":"TASK_ID","claim_token":"NEW_TOKEN","lease_version":2}` | Completed task |
 
-Use finite leases, up to 86400 seconds, and renew early. An `open_ended` lease is bounded by the holder session. Expiry or loss of authority can make a leased task claimable again. Stop owner-only work on a stale claim. For a live lost claim, use `recover_claim` with the task ID, current version and matching instance when applicable. It rotates the token without extending the lease. Never publish claim tokens or put them in messages.
+## If a lease changes
+
+- **Running out of time?** Renew early. A fixed lease lasts up to 86400 seconds. An open-ended lease ends with the session.
+- **Lost the token?** For a live claim, call `recover_claim` with the task ID, current version and matching instance when needed. It replaces the token and keeps the expiry.
+- **Stale claim?** Stop work that requires ownership. Another worker may take over after expiry or loss of access.
 
 ## Authoritative events and terminal outcomes
 
-Task changes append [server-authored events](message-protocol.md#authoritative-task-events) in the same transaction. `complete_task`, `fail_task` and `cancel_task` lead to terminal states. `release_task` returns work to pending. A status message alone never completes work.
+Check the task record and [server events](message-protocol.md#authoritative-task-events). The service writes both in one transaction. A message saying “done” leaves the task open.
 
-For create, claim, renew, fail and cancel, persist a unique session-scoped `operation_id` before sending. Retry identical arguments after a lost response. Changing the request can conflict. A successful claim or renew retry rotates the token while preserving the recorded current lease version. Serialize retries. Recovery of a response cannot make an external side effect idempotent.
+| Action | Result |
+| --- | --- |
+| `release_task` | Another worker can claim the task. |
+| `complete_task`, `fail_task`, `cancel_task` | The task ends. |
 
-Use [the conformance tests](../tests/conformance/run.py) for real transport and restart checks and [the evaluation guide](evaluation.md) to compare coordination strategies.
+For create, claim, renew, fail and cancel, save a unique `operation_id` for the session before you send. If the reply is lost, retry the same request once at a time. A repeated claim or renewal can return a new token for the same lease version. Check any external effects before you repeat the work.

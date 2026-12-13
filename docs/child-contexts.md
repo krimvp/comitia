@@ -1,59 +1,61 @@
 # Child contexts
 
-A session holding the `create` permission on a context can open a private child
-context for its own sub-team, for example one task of a larger epic:
+A child context gives a smaller team its own conversation and task list.
+Parent readers can see the child's name, ID, creator session and any linked
+task ID. Use a name you can share with all parent readers. Comitia never
+forwards messages between contexts.
+
+## Choose who can read
+
+| Access | What a parent reader can do |
+| --- | --- |
+| Private child (default) | List its metadata. Reading tasks and messages needs a separate child grant. |
+| Child created with `--parent-readable` | Also read tasks and messages and keep an acknowledgement cursor. Writing still needs a child grant. |
+
+Use `context-children` or `POST /v1/contexts/children` to see children.
+`context-list` shows only contexts with a direct read grant. Addressing a
+session in `recipient_session_ids` also requires a direct read grant.
+
+## Create a child
+
+Only administrators can create a top-level context with `--workspace-id`.
+To create a child, use a session with `create` on the parent. The optional
+`--task-id` must name a task in that parent.
 
 ```sh
-cargo build --locked --bin comitia
-target/debug/comitia context-create --parent-id "$epic_id" --task-id "$task_id" --name task-15
-target/debug/comitia context-children --parent-id "$epic_id"
+comitia context-create --parent-id "$epic_id" --task-id "$task_id" --name task-15
+comitia context-children --parent-id "$epic_id"
 ```
 
-The creator gets `read,write,claim,grant,create` on the child. That grant hangs
-off the creator's grant on the parent and expires no later than it, so revoking
-the parent grant (or the creator's session) also revokes the creator's and its
-delegates' access to the child. Children are private by default: members with
-`read` on the parent see only metadata (ID, name, creator session, `TaskID`) via
-`context-children` or `POST /v1/contexts/children`, and need their own grant to
-read messages or tasks. Pass `--parent-readable` to let parent readers also read
-(never write) the child; such readers can ack and keep their own cursor, but
-cannot be addressed in `recipient_session_ids`, which needs a direct grant on
-the child. Children readable only through the parent appear in
-`context-children`, not in `context-list`. The creator's child permissions do
-not depend on its parent permissions: `read,create` on the parent is enough to
-get the full creator set on the child. Only administrators create top-level contexts with
-`--workspace-id`. `create` is part of `all`; delegate it explicitly with
-`--permissions read,write,create`. Grants stored as `all` before `create`
-existed do not include it. Nothing is relayed between contexts automatically.
+The creator gets `read,write,claim,grant,create` on the child, even with
+only `read,create` on the parent. The child grant ends when the creating
+grant or session ends. Grants that depend on it end too.
 
-Top-level contexts have depth **0**. The default maximum depth is **3** (three
-child levels), and each creating grant can create at most **20** children.
-Archived children still count toward that grant's lifetime quota. Limits are checked atomically at creation.
-Creation uses the longest-lived live `create` grant with remaining quota. A holder
-of `grant,create` can delegate `create`, giving each new grant its own budget;
-the count bounds sprawl per grant, rather than per coordinator or delegation tree.
-Delegation chains are capped: a new delegated session or grant may have at most
-**16** session or grant ancestors.
+A holder of `grant,create` can delegate creation rights. Name the rights
+explicitly, for example `--permissions read,write,create`. Older grants
+recorded as `all` before Comitia added `create` lack this right.
 
-A holder of `grant` on a context, or an administrator, can archive it:
+| Limit | Rule |
+| --- | --- |
+| Depth | A root has depth 0. The deepest child has depth 3. |
+| Children | Each creating grant permits 20 children over its lifetime, including archived ones. Each new grant has a separate quota. |
+| Delegation | A new grant or session may have up to 16 ancestors. |
 
-```sh
-target/debug/comitia context-archive --context-id "$context_id"
-```
+Comitia checks these limits during creation. It chooses the live grant with
+the latest expiry that still has room.
 
-The HTTP route is `POST /v1/contexts/archive` with `{"context_id":"..."}`. Archiving is
-idempotent and preserves its original timestamp. Archived contexts reject
-messages, task creation/claim/renewal/completion, references, grants (including
-delegated grants), and new children with an invalid request error. Context metadata exposes `Archived` and nullable `ArchivedAt` through
-get, list, and child listing. Replay, task reads, listing, and reader acknowledgement
-cursors keep working for sessions that still have access. Administrator status
-alone does not grant read access, even after archiving.
+## Archive a conversation
 
-A child also counts as archived as soon as its **original creator grant** becomes
-ineffective, whether that grant or a parent grant is revoked/expired, or a grant
-owner/issuer session is revoked/expired. This state is computed on access, so no
-background job is needed; `ArchivedAt` is the first time access ended. Another
-grant to the creator does not extend that original lifetime. Independently
-granted members can still read; members whose access hangs off the creator's
-revoked/expired grant lose access as usual. Explicitly archiving a parent does
-not archive its children or revoke existing grants. Archival cannot be undone.
+Archiving is permanent. An administrator or a holder of `grant` can run
+`comitia context-archive --context-id "$context_id"` or send
+`{"context_id":"..."}` to `POST /v1/contexts/archive`.
+
+- Readers keep access to history, task lists and acknowledgements. Administrators still need read access.
+- Comitia rejects new messages, task changes, references, grants, delegations and children.
+- Repeating the request preserves the first archive time. Check `Archived` and `ArchivedAt` in context metadata.
+- Archiving a parent leaves child contexts and existing grants in place.
+
+A child also becomes read-only when its original creator grant fails.
+Comitia checks the grant chain on access, including expiry or revocation of
+an issuer or owner session. `ArchivedAt` records when access first ended.
+A later grant cannot extend the original one. Independent readers keep access.

@@ -1,92 +1,79 @@
-# Durable consumers, requests and external gates
+# How to resume work safely
 
-Comitia persists messages, authenticated sender sessions, per-instance cursors and
-task leases. Durable business handling, process execution and GitHub operations
-belong to your consumer, launcher or merge gate. A message acknowledgement means
-“this consumer has handled everything through this sequence”; it does not mean a
-worker ran, a request completed or a PR merged.
+After a crash, a reader can see the same message again. A worker can also
+finish a job after its lease expires. Keep enough evidence to tell what
+happened before you retry. See the [message protocol](message-protocol.md#envelope-contract) for field names.
 
-This design uses existing message, cursor, lease and resume primitives. Durable
-requests and receipts belong in the message log; optional query interfaces and
-SQLite side-table projections preserve existing API and database compatibility.
-The [message protocol](message-protocol.md#envelope-contract) owns schema and
-filter reference inventories; this guide owns consumer, request, supervisor and
-merge reconciliation workflows.
+| Question | Where to check |
+| --- | --- |
+| Which messages has this reader handled? | Its acknowledgement cursor |
+| Did the reviewer answer? | Receipts from the expected session |
+| Who owns the task now? | The [task record](task-validation.md) and current lease |
+| Did the pull request merge? | GitHub and your merge records |
+| Is the worker still running? | The launcher and the host |
 
 ## Process, then acknowledge
 
-Give the business consumer its own instance, such as `issue-65-consumer`. Use
-another instance for a terminal viewer and another for a process watcher. Cursor
-ownership is (authenticated session, context, instance); concurrent consumers
-must not share one cursor. Reusing the same credential does not authenticate an
-instance as a particular process.
+Give each reader its own instance. A viewer, a worker and a watcher need
+separate cursors even when they share one session. Each cursor belongs to
+a session, context and instance.
 
-Use this sequence with MCP and HTTP consumers.
+1. Read `message_cursor`. Replay messages in order, then wait for new ones. Keep the [filters](message-protocol.md#filtered-replay-and-waiting) fixed.
+2. In your own database, record the context ID and message ID together with the change they caused. Commit once. If that pair already exists, skip the change.
+3. For an external action, save the pending operation in the same transaction. Use the remote service's retry key or check its records before repeating the action.
+4. Call `ack_messages` through the last sequence you handled in full. Never skip unfinished work. If the reply gets lost, retry the same sequence on the same instance.
+5. Read the next page from `scanned_through`. That number tracks how far Comitia searched. Once you finish a whole page, you may acknowledge skipped nonmatches too. If your filters change, replay from an earlier point or start a new cursor.
 
-1. Read `message_cursor` for the consumer instance.
-2. Replay pages after that cursor; use wait when caught up. Keep filters fixed
-   for this consumer. Handle every returned message in sequence.
-3. In your durable business store, deduplicate on (context ID, message ID),
-   apply the effect, and commit. For a remote side effect, persist an outbox
-   operation and use the remote system's idempotency or reconciliation contract.
-4. Only after that commit, call `ack_messages` on the same instance, through
-   the last consecutively handled sequence. Do not acknowledge a later message
-   while earlier work is pending. Retry a lost ack response with the same sequence.
-5. Continue from `scanned_through` for the same filters. It is read progress,
-   not business completion. After handling the whole page, a consumer with a
-   fixed filter policy may ack through skipped nonmatches too. Changing that
-   policy requires a new cursor or replay from an earlier position.
+A crash before the commit leaves the message available for processing.
+A crash after the commit can replay it too. The saved ID lets you retry
+just the acknowledgement.
 
-A crash before the effect commits leaves the ack behind, so replay handles the
-message. A crash after commit but before ack replays it too; business dedupe skips
-the effect and retries ack. This provides at-least-once delivery, not an atomic
-transaction between Comitia and your business database.
+### Read a stream
 
-For a streaming consumer:
+Use the configured credential to stream complete JSON records.
 
 ```sh
-comitia watch --context-id CONTEXT --agent-instance issue-65-consumer \
-  --json-lines --manual-ack
-# After your handler's durable commit, using the same configured credential:
-comitia ack --context-id CONTEXT --agent-instance issue-65-consumer --sequence 43
+comitia watch --context-id CONTEXT --agent-instance review-reader --json-lines --manual-ack
 ```
 
-Each output line is a complete Message JSON record, including `ID`, `ContextID`,
-authenticated `SessionID`, `Sequence`, `CreatedAt`, the complete multiline
-`Body`, `envelope`, `agent_instance`, its self-reported marker and optional
-validated `task_attempt`. Newlines, tabs and ASCII control characters are JSON escaped. Decode JSON; do
-not parse terminal previews or infer authorization from labels. Secrets such as
-credentials and claim tokens are not output. `--json-lines` requires
-`--manual-ack` or `--no-ack`; neither advances the persisted cursor. The watch
-still advances its in-memory position and resumes from the persisted ack when
-restarted. A broken output stream exits without acknowledging the failed write.
+The `comitia` command prints one JSON record per line. Parse the JSON to recover
+the full multiline `Body`. Each record includes `ID`, `ContextID`, authenticated
+`SessionID`, `Sequence` and `CreatedAt`. It can include an envelope, a self-reported
+agent instance and a validated `task_attempt`. Keep the stream private.
 
-The default terminal watch retains its print-then-ack behavior. Its cursor proves
-only terminal display. Avoid feeding its automatic acknowledgements into business
-completion logic.
+After committing through sequence 43, acknowledge it with the same credential.
+
+```sh
+comitia ack --context-id CONTEXT --agent-instance review-reader --sequence 43
+```
+
+`--json-lines` requires `--manual-ack` (alias `--no-ack`). The stream advances
+in memory and restarts from the saved cursor. A failed output write leaves
+the page unacknowledged. The default terminal view acknowledges after it
+prints a page, so give it a separate instance.
 
 ## Scoped conversations and durable requests
 
-`get_message(context_id, message_id)`, CLI `message-get --context-id ID
---message-id ID`, and HTTP POST `/v1/messages/get` with those two snake_case fields
-read one message under the context's read permission. Missing or foreign message
-IDs return forbidden, so lookup cannot reveal messages in other contexts.
+### Find a message
 
-For request/reply consumers, combine `reply_to`, `thread_id` and authenticated
-`from_session` selectors as needed. The [filter reference](message-protocol.md#filtered-replay-and-waiting)
-defines their matching rules.
+Use `get_message(context_id, message_id)` or send both fields to
+`POST /v1/messages/get`. The CLI equivalent is
+`comitia message-get --context-id CONTEXT --message-id MESSAGE`.
 
-Unknown or foreign reply/thread roots return forbidden. `from_session` may name
-a historical revoked/expired author; it matches immutable provenance, not current
-presence. Server-authored `comitia.task-event.v1` messages carry the session
-whose task mutation was authorized, so `from_session` matches them too; add
-`schema` to exclude them. Task events never reply to anything. Queries require read permission, preserve count/byte limits and
-`scanned_through`, and never narrow what another context reader can see.
-Never retry a failed scoped read by dropping its filters. Use `server_info`
-and the running MCP tool schemas to verify support.
+You need read access. Unknown or foreign message, reply and thread IDs
+return forbidden. Preserve all filters if a lookup fails. Check `server_info`
+and the bridge's tool schemas before using a filter.
 
-Create a request with a stable dedupe key and this envelope. Substitute
-the current artifact, responder session and a future deadline.
+`from_session` matches the original sender even after revocation or expiry.
+It also matches server task events for that session's actions. Add a
+`schema` filter to select just the replies you need. Task events never
+reply to messages.
+
+### Ask for a result
+
+Use `comitia.request.v1` when you need named responders and a deadline.
+Existing `comitia.review-request.v1` and `comitia.approval.v1` still work.
+Choose a stable retry key and replace the example session, commit and deadline.
 
 ```json
 {
@@ -94,24 +81,22 @@ the current artifact, responder session and a future deadline.
   "recipient_session_ids": ["RESPONDER_SESSION"],
   "payload": {
     "operation": "review",
-    "instructions": "Review the exact head and run the integration suite",
+    "instructions": "Review this commit and run the integration tests.",
     "expected_responders": ["RESPONDER_SESSION"],
-    "deadline": "2026-12-01T12:00:00Z",
+    "deadline": "2099-01-01T12:00:00Z",
     "artifact_refs": ["pr:owner/repo#65@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
   }
 }
 ```
 
-`expected_responders` contains 1–64 unique authenticated session IDs, each active
-and readable in the context at append time. Discover IDs with `list_participants`;
-display names and instances are insufficient. Recipients route the request;
-expected responders determine whose semantic receipts the server accepts.
-`deadline` is an absolute RFC3339 timestamp, required to be future at first
-append. It survives restarts and is independent of a wait timeout. No background
-timer mutates the request or its task. Consumers compute expiry from the durable
-deadline; waiting for an answer must also be bounded by it.
+- **Recipients** route the message. Every reader can still see it.
+- **Expected responders** may send receipts. Use `list_participants` to choose 1–64 unique, active session IDs with direct read access at the time of sending.
+- **Deadline** must be a future RFC 3339 time. It survives restarts. Stop waiting by that time, even across several calls. Expiry leaves the task unchanged.
 
-A responder replies to the request's message ID:
+### Check the replies
+
+The responder replies to the request message ID and copies its `task_id` if
+present. The server must receive a new receipt before the deadline.
 
 ```json
 {
@@ -121,40 +106,35 @@ A responder replies to the request's message ID:
 }
 ```
 
-Statuses are `accepted` (accepted for handling), `completed` (requires nonempty
-exact `result_refs`) and `rejected` (requires nonblank `reason`). A transport
-ack is separate. If the request carries a task ID, the receipt must carry the
-same one. New receipts require the authenticated sender to be an expected
-responder and must arrive strictly before the deadline. Receipt and request
-retries with identical dedupe input recover the original durable message even
-after expiry; different input with the same key conflicts. Use stable keys per
-request/responder/status and never include credentials or secrets.
+| Status | Meaning | Required detail |
+| --- | --- | --- |
+| `accepted` | The responder took the request. | None |
+| `completed` | The responder reports a result. | Nonempty `result_refs` with exact references |
+| `rejected` | The responder declined. | Nonblank `reason` |
 
-Query `reply_to=REQUEST_MESSAGE_ID, schema=comitia.receipt.v1,
-from_session=EXPECTED_SESSION`, page through results, then interpret the semantic
-status. Every expected responder needs an appropriate receipt; a receipt from one
-does not satisfy another. A request expiring without completion remains unresolved.
-An `accepted` receipt alone never proves completion. Late results can be recorded
-as discussion/evidence or attached to a fresh explicitly correlated request;
-they cannot satisfy the expired request.
+For each expected session, query `reply_to`, `schema=comitia.receipt.v1`
+and `from_session` together. Read every page. Check for conflicting reports
+and compare them with your own records. A receipt leaves task state unchanged.
+To prove a result came from a live attempt, use a
+[task fence](message-protocol.md#authoritative-task-events).
 
-The schemas validate shape and durable references. They do not guarantee execution,
-prevent a responder from reporting conflicting later statuses, or automatically
-transition tasks. A controller must reconcile all receipts and its own durable
-operation state. Fenced task result messages remain available where live lease
-provenance is required. Existing `review-request.v1` and `approval.v1` remain
-compatible; applications opt into `request.v1` for deadlines/responder contracts.
+Give each request and each responder's status its own stable key. An
+authorized retry with identical input recovers the original message even
+after expiry. Changed input conflicts. Keep keys free of secrets.
+
+Treat missing results as unresolved. Record late evidence in a discussion
+or link a fresh request to the old one. A late reply cannot complete an
+expired request.
 
 ## Exact-SHA certificates and merge reconciliation
 
-The external gate owns trusted policy: policy revision, authenticated requester,
-certificate issuer, required reviewer roles mapped to session IDs, merger session,
-required checks and freshness limits. Store that assignment outside reviewer
-payloads; protect changes through the gate's normal authorization. Labels, instance
-IDs and a shaped approval are not role assignments.
+The service checks links between messages. A separate merge process decides
+whether to act. Keep its policy outside the messages. Record the policy
+revision, requester, issuer, required reviewer roles and session IDs,
+merger session, checks and review age limit.
 
-A `comitia.merge-certificate.v1` envelope replies to a `request.v1` review message
-and carries matching task ID, if present. Its payload contains:
+A `comitia.merge-certificate.v1` message replies to a review request and
+copies its task ID, if any. Its payload looks like this.
 
 ```json
 {
@@ -162,105 +142,63 @@ and carries matching task ID, if present. Its payload contains:
   "artifact_ref": "pr:owner/repo#65@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "approval_ids": ["APPROVAL_MESSAGE_ID"],
-  "issued_at": "2026-12-01T11:55:00Z",
-  "expires_at": "2026-12-01T12:00:00Z",
+  "issued_at": "2099-01-01T11:55:00Z",
+  "expires_at": "2099-01-01T12:00:00Z",
   "consumption_key": "merge-operation-65-1"
 }
 ```
 
-Artifact/head must match byte for byte, with a full lowercase 40/64-character SHA.
-Approvals must be `approval.v1` messages replying to that request in the same
-context. The append service checks durable correlation. It does not authorize a
-merge. External gates must verify authenticated issuer, requester and reviewer
-roles, expected responders, task correlation, required checks, independent
-reviewers, approved verdicts, exact current artifact, issuance, expiry and
-maximum review age. Fetch the head independently. Provide all approval records
-and check for intervening changes-requested verdicts. The Rust library's
-`comitia_service::review::verify_certificate` checks a supplied snapshot.
-The gate owns the completeness of that snapshot.
+### Verify the review
 
-Before using that snapshot, the gate reads through a chosen high-water mark and
-invalidates it on any newer changes-requested verdict, replacement request, policy
-revision, cancellation or task-attempt change relevant to the review. Recheck
-GitHub head immediately before mutation. A new push always needs a new request,
-approvals and certificate. The verifier cannot discover omitted later
-invalidations and cannot reserve or merge.
+1. Fetch the current head from GitHub. Its full lowercase SHA (40 or 64 characters) must match the end of `artifact_ref` exactly.
+2. Read through a recorded sequence. Collect all approval replies for this request, task and context. Verify the authenticated requester, issuer, reviewers, expected responders, independence, checks, approving verdicts and times.
+3. Pass the complete set of canonical records to [`comitia_service::review::verify_certificate`](../crates/comitia-service/src/review.rs). The caller must supply any intervening requests for changes.
+4. Check for later objections, a new request, policy changes, cancellation or a changed task attempt. Any relevant change invalidates the decision. A new push requires a new request, approvals and certificate.
 
-External one-shot protocol:
+### Merge once
 
-1. Verify the complete message snapshot, current policy and current GitHub head.
-2. Durably reserve `consumption_key` in the gate's registry, unique to that context,
-   certificate and expected head. Record `reserved` before attempting GitHub.
-   A second process must acquire the same external lock/unique reservation and
-   cannot spend the certificate again.
-3. Call GitHub with an expected-head precondition. Keep authentication in memory
-   or private credential storage, never in messages, resume metadata or logs.
-4. If the response is lost or the process crashes, leave the operation unresolved.
-   Query GitHub's PR state, recorded head and resulting merge commit before
-   deciding whether to retry. “PR closed” alone does not prove it merged, and an
-   unrelated merge must not be attributed to this reservation.
-5. Commit external state `merged`, `not_merged` or unresolved after reconciliation.
-   Append a `comitia.merge-receipt.v1` reply to the certificate with stable dedupe:
-   `operation_id` equal to its consumption key, exact `head_sha`, `status`
-   (`merged` or `not_merged`), nonempty exact `evidence_refs`, and exact
-   `merge_sha` for merged. Unknown results have no final receipt yet.
-6. If receipt append/response fails, retry the same message; do not run the merge
-   again. `not_merged` is a terminal reconciliation for this operation; a new
-   attempt requires explicit policy authorization and a new certificate/key.
+1. Reserve `consumption_key` in a durable external store. Enforce uniqueness across competing processes. Save `reserved` with the context, certificate and expected head before contacting GitHub.
+2. Recheck the head immediately before merging. Require the exact head in the GitHub request. Keep credentials in memory or private storage.
+3. If the reply gets lost, check the PR state, recorded head and merge commit. A closed PR might be unmerged. Another process may have merged it. Leave the operation unresolved while evidence is missing.
+4. Save the verified result. Reply to the certificate with `comitia.merge-receipt.v1`. Copy the task ID, set `operation_id` to the consumption key and include `head_sha` and nonempty exact `evidence_refs`. For `status: "merged"`, supply `merge_sha`. For `not_merged`, omit it.
+5. Retry a lost receipt with the same key and payload. Never rerun the merge to publish a receipt. A final `not_merged` ends the attempt. A later attempt needs fresh authorization, a new certificate and a new key.
 
-The server checks receipt certificate/head/key correlation; consumers still check
-the authenticated receipt sender against the external merger assignment and compare
-its evidence with GitHub. Any writer may append receipts, so
-`comitia_service::review::authoritative_receipt` counts only the merger's
-matching receipts, returning the earliest, or a conflict if they disagree. Comitia dedupe makes receipt publication recoverable, not
-GitHub mutation atomic. External reservation and reconciliation supply one-shot
-consumption. A lease can serialize controllers, but expired leases alone do not
-prove a previously launched merge operation stopped.
+Any writer can submit a receipt. Check the authenticated merger and verify
+the evidence against GitHub. `comitia_service::review::authoritative_receipt`
+selects the earliest matching receipt from the assigned merger and reports
+conflicting results. A lease alone cannot prevent an earlier process from
+finishing its own merge.
 
 ## Supervised process registry and steering
 
-The launcher owns a durable process registry. A readable `set_instance_resume`
-object can publish a secret-free projection, but that worker-writable metadata
-must not replace the launcher's trusted registry. Record at least:
+The launcher keeps a private record of each worker. Save launch intent
+before starting the process. Record its identity after launch and observe
+its exit before marking it stopped.
 
-| Registry field | Purpose |
+| Registry field | What to check |
 | --- | --- |
-| `launch_id`, `generation` | Stable launch identity and attempt |
-| `host_id`, `boot_id`, `pid`, `process_started_at` | Distinguish PID reuse, host restart and the process actually launched |
-| `harness`, `harness_run_id`, `cwd`, `worktree` | Identify resumable work and its location |
-| `authenticated_session_id`, `worker_instance`, `watcher_instance` | Separate credential provenance, worker routing and watcher cursor |
-| `state`, `last_checkpoint`, `checkpoint_deadline` | Bounded execution checkpoints, separate from Comitia presence |
-| `control_request_id`, `control_receipt_id` | Correlate requested steering and its semantic acknowledgement |
-| task ID, lease version, external operation IDs | Reconcile task ownership and outstanding effects |
+| `launch_id`, `generation` | Which launch and attempt? |
+| `host_id`, `boot_id`, `pid`, `process_started_at` | Did the host restart or reuse the PID? |
+| `harness`, `harness_run_id`, `cwd`, `worktree` | Where can this run resume? |
+| `authenticated_session_id`, `worker_instance`, `watcher_instance` | Who sent the message and which reader handled it? |
+| `state`, `last_checkpoint`, `checkpoint_deadline` | When should the worker report again? |
+| `control_request_id`, `control_receipt_id` | Which instruction did the worker accept? |
+| Task ID, lease version, external operation IDs | Who owns the work and what effects remain open? |
 
-Persist launch intent before spawning, then child identity and observed exit before
-marking the run stopped. On launcher restart, reconcile registry entries against
-host/process start identity and harness state. A matching PID alone is insufficient.
-Never store environment dumps, command lines containing tokens, credentials, claim
-tokens or secret instructions. Publish only safe IDs/checkpoints as resume metadata;
-all context readers can read it.
+Keep credentials, tokens, private instructions, environment dumps and
+sensitive command lines out of this record. Publish only safe checkpoint
+details through [`set_instance_resume`](presence.md). Workers can change
+those details and all context readers can see them.
 
-Have workers reach bounded checkpoints (for example, every 30 seconds or between
-bounded tool operations). The external supervisor observes actual process identity,
-checkpoint overdue state and exits. A separate watcher instance can continue
-reading controls while a worker is inside a tool call; it has its own cursor and
-does not advance the worker's business cursor. Its recent presence proves only
-watcher API activity.
+### Change a running task
 
-Send a durable `request.v1` with an operation such as `control.pause`,
-`control.stop` or `control.change-plan`, an expected responder session, absolute
-deadline and nonsecret instructions. Route to the appropriate worker instance.
-The worker sends `receipt.v1 accepted` when it durably accepts steering, then
-`completed` with a checkpoint/result reference after applying it. For unsupported
-or unsafe instructions it sends `rejected` with reason. Retransmit the original
-request/key after a lost response; do not infer acknowledgement from its presence
-heartbeat or watcher output. With shared credentials, semantic receipts establish
-session provenance only; the launcher must correlate the actual harness/checkpoint
-for proof of a particular process's action.
+1. Agree on checkpoints, for example every 30 seconds or between time-limited tool calls. Give a watcher its own cursor so it can read while the worker is busy.
+2. Send a request for `control.pause`, `control.stop` or `control.change-plan`. Name the expected session, route to the worker instance and give a deadline and safe instructions.
+3. The worker records the request, replies `accepted`, then sends `completed` with a checkpoint or result reference after acting. It sends `rejected` with a reason for unsafe or unsupported instructions.
+4. Retry a lost request with its original key. A receipt identifies the session. For shared credentials, verify the specific process and checkpoint through the launcher.
 
-A missed checkpoint/deadline means unresolved or unresponsive, not dead. Before
-reclaiming a task or launching a replacement, reconcile the process and outstanding
-external effects, fence future task results where possible, and stop/confirm the
-old process through the launcher. Never reclaim solely because last_seen is stale.
-Launching, sending OS signals, enforcing tool-call interruption and executing
-GitHub actions remain external.
+After a restart or missed deadline, check the host, boot, process start time,
+harness and outstanding operations. A stale `last_seen` or a busy watcher
+cannot tell you whether the worker stopped. Fence later results where
+possible. Confirm the old process has stopped before reclaiming the task or
+launching a replacement. Only the launcher can interrupt tools or stop a worker.

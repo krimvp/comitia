@@ -1,80 +1,117 @@
 # Deploy Comitia with Helm
 
-This alpha chart deploys one Rust daemon and an HTTPS sidecar in the same pod. Use a dedicated test database until the [cutover criteria](../../../docs/rust-migration.md) pass. The ClusterIP Service exposes 443 only. NGINX terminates TLS on 8443, then connects to the daemon at 127.0.0.1:8390. HTTPS probes check the proxy, daemon and database readiness. The workload has a dedicated service account with no token mount or RBAC bindings.
+Use this chart on an existing cluster with your own PostgreSQL database.
+For a database in the same release, use [the pilot](../quickstart.md#install-with-helm).
 
-This guide uses external PostgreSQL. For a database in the release, follow [the bundled setup](../quickstart.md#install-with-helm).
+One pod runs Comitia and NGINX. The private Service accepts HTTPS on port 443.
+NGINX handles TLS on 8443 and forwards to `127.0.0.1:8390`. The service account
+has no mounted token or role bindings. The chart creates no public Ingress.
 
 ## Prepare a release
 
-Use Helm 3 or [Terraform](../terraform/README.md) with a Linux Kubernetes 1.25+ cluster with IPv4, a dedicated namespace and a CNI enforcing ingress and egress NetworkPolicy. Limit who can create or modify workloads, labels, ConfigMaps and Secrets in that namespace. Enable Secret encryption at rest. The chart allows clients in that namespace with the label `comitia-access: pilot` for release `pilot`. Clients still need Comitia credentials. Egress allows DNS to `k8s-app=kube-dns` in `kube-system` and the configured PostgreSQL addresses and port. Check DNS labels, service address translation, firewall rules and other additive policies in your cluster. There is no external Ingress or OTLP egress by default.
+Use Helm 3 or [Terraform](../terraform/README.md). Keep a separate test
+database until you meet the [release criteria](../../../docs/rust-migration.md).
 
-1. Follow [database provisioning](../README.md#database-provisioning) on a protected operator host. Stage the matching release, run migrations as the separate migrator, refresh grants and verify the schema as the runtime role. Bootstrap the owner offline only for a new empty database. Keep owner and migrator credentials outside the deployment. Helm runs no DDL or bootstrap hooks.
-2. Build the [runtime image](../README.md#docker) from the verified release. Publish it to a trusted registry and verify its immutable digest. The nonroot init container uses the same image and requires its shell and `install` utility.
-3. Provision two existing Secrets through your secret manager. Keep credentials, policy contents and keys out of Helm values, command lines and release history.
+| Check | What you need |
+| --- | --- |
+| Cluster | Linux Kubernetes 1.25+, IPv4 and a network plugin that enforces ingress and egress policies |
+| Namespace | A dedicated namespace with encrypted Secrets. Restrict changes to workloads, labels, ConfigMaps and Secrets. |
+| Database | [Apply migrations and grants](../README.md#database-provisioning) offline. Keep the owner and migrator credentials outside the deployment. |
+| Image | Publish the [verified image](../README.md#docker) and record its digest. The init container uses its shell and `install` utility. |
 
-| Default Secret | Key | Required contents |
+### Supply credentials
+
+Create these Secrets through your secret manager. Keep their contents out of
+command arguments, values and release history.
+
+| Secret | Key | Contents |
 | --- | --- | --- |
-| `comitia-runtime` | `url` | A [single-line PostgreSQL URL](../../../crates/comitia-config/README.md) for the runtime role with `sslmode=verify-full`. |
-| `comitia-runtime` | `ca.crt` | For a private database CA, set `databaseCA: true` and include `sslrootcert=/runtime/ca.crt` in the URL. |
-| `comitia-runtime` | `identity.toml` | Optional verification policy when `identityPolicy: true`. |
-| `comitia-tls` | `tls.crt`, `tls.key` | PEM certificate chain and matching private key. Cover the DNS name used by clients, e.g. `pilot-comitia.coordination.svc`. |
+| `comitia-runtime` | `url` | [Runtime URL](../../../crates/comitia-config/README.md) with `sslmode=verify-full` |
+| `comitia-runtime` | `ca.crt` | Private database CA. Set `databaseCA: true` and add `sslrootcert=/runtime/ca.crt` to the URL. |
+| `comitia-runtime` | `identity.toml` | Optional verification policy. Set `identityPolicy: true`. |
+| `comitia-tls` | `tls.crt`, `tls.key` | PEM chain and key for the Service name, such as `pilot-comitia.coordination.svc` |
 
-If your registry requires authentication, provision a separate image pull Secret in the same namespace and add `imagePullSecrets: [registry-read]` to the values. Both containers and the init container can use it.
+For a private registry, specify existing pull Secrets with
+`imagePullSecrets: [registry-read]`.
 
-For a new test namespace, an operator can stage the two Secrets from protected files. Check the context first. Run this only when the namespace and Secrets do not already exist. For a public database CA omit the CA file and leave `databaseCA` disabled.
+For a new test installation, select the context first. Create the
+`coordination` namespace if needed. These commands read protected files.
+Omit the CA argument for a public database CA.
 
 ```sh
 context='your-reviewed-context'
-kubectl --context "$context" create namespace coordination
 kubectl --context "$context" -n coordination create secret generic comitia-runtime \
   --from-file=url=/secure/runtime.url --from-file=ca.crt=/secure/database-ca.crt
 kubectl --context "$context" -n coordination create secret tls comitia-tls \
   --cert=/secure/tls.crt --key=/secure/tls.key
 ```
 
-Only the init container mounts the runtime Secret. It reads group-readable projections via the pod's fsGroup and copies each file with mode 0400 as UID 65532 into a memory volume. The daemon mounts that copy read-only. Only the proxy mounts the TLS Secret. Rotate either Secret by updating its versioned name in values (`runtimeSecret` or `tlsSecret`) and upgrading to replace the pod. Editing a Secret in place does not restart the pod.
+The init container copies runtime files to memory with mode `0400` for UID
+65532. The daemon mounts that copy read-only. Only the proxy reads the TLS
+Secret. To rotate either Secret, create a new name, update `runtimeSecret`
+or `tlsSecret` and upgrade. Editing a Secret in place leaves the pod running.
 
 ## Traffic and telemetry
 
-The proxy allows 16 simultaneous requests per source IP and 30 requests per second with a burst of 60. Excess requests return HTTP 429. Long polls use an active request slot. Review these limits if a proxy or NAT shares a single source address across clients. The sidecar ignores forwarded addresses for rate limiting and removes untrusted forwarding headers. TLS 1.2 requires an ECDHE suite with AES-GCM or ChaCha20-Poly1305. TLS 1.3 uses the proxy's standard suites.
+- **Clients.** For release `pilot`, label allowed pods in the same namespace
+  with `comitia-access: pilot`. They also need Comitia credentials.
+- **Network.** The policy allows DNS to `k8s-app=kube-dns` in `kube-system`
+  and the specified database destinations. Check DNS labels, address
+  translation, firewalls and other policies that may grant access.
+- **Limits.** Per source IP, NGINX allows 16 active requests and 30 requests
+  per second with a burst of 60. Excess requests return 429. Long polls use
+  a slot. Clients behind one proxy share limits. NGINX strips untrusted
+  forwarding headers and uses the source address.
+- **TLS.** The [proxy settings](files/nginx.conf) allow TLS 1.2 with ECDHE
+  and AES-GCM or ChaCha20-Poly1305, plus TLS 1.3.
 
-To export traces and metrics, provide a trusted OTLP/HTTP collector with an HTTPS certificate trusted by the runtime. Allow only the actual collector addresses. The daemon appends `/v1/traces` and `/v1/metrics`. Check export at the collector after a synthetic call. Service readiness does not depend on export.
+To export traces and metrics, allow a trusted HTTPS collector and its actual
+address ranges. The daemon adds `/v1/traces` and `/v1/metrics`. Check the
+collector after a test request. Readiness does not check delivery.
 
 ```yaml
 collectorHost: otel.example.org
 collectorPort: 4318
-collectorCIDRs:
-  - 192.0.2.21/32
+collectorCIDRs: [192.0.2.21/32]
 ```
 
 ## Install and verify
 
-From the repository root, copy [the example](../pilot.example.yaml) with `cp deploy/rust/pilot.example.yaml pilot.yaml`. Keep environment files outside the chart directory. Enable `databaseCA: true` for the private CA example above. Replace the digest placeholder and documentation address with approved values. Set `databasePort` if PostgreSQL uses a port other than 5432. Use a release name beginning with a letter and containing only lowercase letters, digits and hyphens. The [values schema](values.schema.json) rejects unknown settings, quoted booleans, missing database ranges, default routes and images without digests. Keep Helm schema validation enabled.
+Copy [the example](../pilot.example.yaml) to `pilot.yaml` at the repository
+root. Set the verified image digest, database address ranges and any custom
+port. Keep environment files outside the chart. Leave [schema checks](values.schema.json)
+enabled. Use a release name that starts with a lowercase letter and contains
+only lowercase letters, digits and hyphens.
 
-```yaml
-image: registry.example.org/comitia@sha256:<verified-64-hex-digest>
-databaseCIDRs:
-  - 192.0.2.17/32
-```
-
-Set `context` to the reviewed kubeconfig context. Render and review before installing into the prepared namespace. For a Terraform-managed release, use [the Terraform commands](../terraform/README.md#plan-and-install) instead.
+Set `context` to the intended cluster context. Review the rendered resources
+first. If Terraform owns this release, use
+[its plan](../terraform/README.md#plan-and-install) instead.
 
 ```sh
 helm lint deploy/rust/helm --strict -f pilot.yaml
 helm template pilot deploy/rust/helm -n coordination -f pilot.yaml
+```
+
+```sh
 helm upgrade --install pilot deploy/rust/helm --kube-context "$context" -n coordination \
   -f pilot.yaml --reset-values --atomic --wait --timeout 10m
 ```
 
 ## Verify access
 
-From an authorized client pod, verify the certificate chain and hostname at `https://pilot-comitia.coordination.svc/readyz`. Check authenticated access, observer restrictions and denial from an unlabeled pod before admitting traffic. Kubelet HTTPS probes do not validate the certificate.
+From an allowed pod, check the certificate chain and hostname at
+`https://pilot-comitia.coordination.svc/readyz`. Test a valid login, a denied
+observer write and a connection from an unlabeled pod. Kubelet probes do not
+validate the certificate.
 
-For a local operator check, forward the Service in one terminal and verify the host and CA from another. This checks the workload and certificate. Test cluster routing and policy separately from client pods.
+To check the Service locally, forward it on loopback.
 
 ```sh
 kubectl --context "$context" -n coordination port-forward service/pilot-comitia 8443:443 --address 127.0.0.1
 ```
+
+In another terminal, use your service CA. This check bypasses client routing
+and policy.
 
 ```sh
 curl --fail --cacert /secure/service-ca.crt --resolve pilot-comitia.coordination.svc:8443:127.0.0.1 \
@@ -83,8 +120,21 @@ curl --fail --cacert /secure/service-ca.crt --resolve pilot-comitia.coordination
 
 ## Upgrade and recover
 
-Plan downtime for the single-replica Recreate deployment. Stop writers. Set `maintenance: true` in the current values and repeat the install command to scale the Deployment to zero. Confirm `kubectl --context "$context" -n coordination get pods -l app.kubernetes.io/name=comitia,app.kubernetes.io/instance=pilot` shows no pods before any DDL. Back up PostgreSQL and prove restoration in isolation. Repeat the operator migration, grant refresh and verification with the new release. Update the digest, remove the maintenance setting, upgrade and repeat the access checks. If previously scaled down, confirm the replica count returns to one. A Helm rollback cannot reverse database changes. Follow the [recovery procedure](../README.md#upgrades-and-recovery) with a compatible schema and reconcile later writes before switching.
+Plan downtime for the single replica.
+
+1. Stop writers. Apply `maintenance: true` with the current values. Wait until
+   no pods match `app.kubernetes.io/name=comitia,app.kubernetes.io/instance=pilot`.
+2. Back up PostgreSQL and [test a restore](../../../crates/comitia-postgres/RECOVERY.md).
+   Apply migrations, refresh grants and verify the runtime login.
+3. Update the digest, remove maintenance mode and upgrade. Check that one
+   replica is ready and repeat the access tests.
+
+Helm cannot undo database changes. Follow [the recovery procedure](../README.md#upgrades-and-recovery)
+and reconcile later writes before switching.
 
 ## Offline checks
 
-Run `bash deploy/rust/helm/test.sh` for strict lint, render and rejection checks. Add `TEST_PROXY=1` for a Docker and OpenSSL configuration check of the pinned proxy with a temporary certificate. Set `COMITIA_DEPLOY_BINARY="$PWD/target/release/comitia-rs"` to also build the runtime image and verify that its default command rejects a nonproduction configuration. Docker may pull the pinned images. No check contacts a Kubernetes cluster.
+Run `bash deploy/rust/helm/test.sh` for lint, rendering and invalid inputs.
+Set `TEST_PROXY=1` for the Docker and OpenSSL proxy check. Set
+`COMITIA_DEPLOY_BINARY="$PWD/target/release/comitia-rs"` to test the runtime
+image's production checks. Docker may pull images. The tests use no cluster.

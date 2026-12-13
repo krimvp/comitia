@@ -154,7 +154,7 @@ class InstallTest(Base):
 
         agents = (self.home/'.codex/AGENTS.md').read_text()
         self.assertTrue(agents.startswith('<!-- comitia-local:start v5 -->\n'))
-        self.assertIn('Your configured identity is `codex`. The shared context is `c1` at `http://127.0.0.1:8390`;', agents)
+        self.assertIn('Your configured identity is `codex`. The shared context is `c1` at `http://127.0.0.1:8390`.', agents)
         self.assertIn(str(self.root/'skills/comitia/SKILL.md'), agents)
         self.assertIn(str(self.root/'local-context.json'), agents)
         self.assertNotIn('$', agents)

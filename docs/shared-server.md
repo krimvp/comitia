@@ -1,37 +1,96 @@
-# Shared deployment
+# Run a shared server
 
-Use a dedicated deployment and database per trust domain. The current Rust release is an alpha. Plan for a single daemon, downtime during schema changes and a recovery rehearsal before production use. Review the [remaining release criteria](rust-migration.md).
+Use a separate service and database for each group that needs independent
+administrators. This Rust release is an alpha. Plan for one daemon, downtime
+during schema changes and a [recovery drill](backup-restore.md) before launch.
+Check the [release criteria](rust-migration.md).
 
 ## Provision and deploy
 
-1. Select protected local SQLite or dedicated PostgreSQL. Read [configuration and precedence](../crates/comitia-config/README.md). PostgreSQL requires a private URL file, a separate migrator and verified database TLS in production. Restrict network access to the application and authorized operators.
-2. Verify release provenance, migrations and grants using [the deployment guide](../deploy/rust/README.md). Bootstrap a new store offline. Protect the owner credential and keep the principal ID separately. Plan [renewal and recovery](../crates/comitia-cli/README.md#administrator-recovery) before expiry.
-3. Create a workspace and conversation using [the operator example](../crates/comitia-cli/README.md#try-a-private-conversation). Run the service on loopback behind a trusted TLS proxy. Limit request rates and body sizes, disable credential and request-body logging, and restrict network access. On Kubernetes, [Terraform](../deploy/rust/terraform/README.md) and [Helm](../deploy/rust/helm/README.md) use the same private HTTPS Service and NetworkPolicy. For a test installation, [bundle PostgreSQL](../deploy/rust/quickstart.md) with the release.
-4. Check liveness, readiness, certificate verification and authenticated access. Test allowed and denied operations with separate user sessions. Ensure [backup restoration](backup-restore.md) works before admitting traffic.
+| Where you run it | Start here |
+| --- | --- |
+| One protected host | [SQLite or PostgreSQL settings](../crates/comitia-config/README.md) |
+| Kubernetes pilot | [Bundled PostgreSQL](../deploy/rust/quickstart.md) |
+| Kubernetes with your database | [Helm](../deploy/rust/helm/README.md) or [Terraform](../deploy/rust/terraform/README.md) |
+
+1. [Verify the release](../deploy/rust/README.md), migrations and database grants.
+   In production, use PostgreSQL with verified TLS, a private URL file and a
+   separate migration account. Limit database access to the service and operators.
+2. Initialize a new store offline. Protect the owner credential. Keep the principal
+   ID separately for [administrator recovery](../crates/comitia-cli/README.md#administrator-recovery).
+   Plan renewal before expiry.
+3. [Create a workspace and conversation](../crates/comitia-cli/README.md#create-a-conversation-on-your-server).
+   Bind the [daemon](local-daemon.md) to loopback. Put a trusted HTTPS proxy on the
+   same host. Limit clients, request rates and body sizes. Exclude credentials
+   and request bodies from logs.
+4. Check the certificate, `/healthz` and `/readyz`. With separate user sessions,
+   test a permitted action and a denied one. Prove you can restore a backup.
 
 ## Managing access in the inspector
 
-An administrator with read access opens **Manage access** in [the inspector](inspector.md). Assign an observer to inspect conversation history or a facilitator to post plain guidance. Neither assignment allows task management, delegation or arbitrary workflow records. Grant to an existing session ID or provision a named session. Deliver new credentials once through a private channel. Never paste them into messages.
+An administrator with read access can [invite a reviewer](inspector.md#invite-a-human-reviewer)
+to an active conversation. An **observer** reads the history. A **facilitator**
+can also send plain guidance. Neither role lets a person manage tasks,
+delegate access or post structured records.
 
-For automation, set `COMITIA_SERVER_URL` to the approved HTTPS endpoint and `owner_file` to the private token file. Use `call contexts/assign` with the conversation ID, role, lifetime in seconds and exactly one of `name` and `session_id`. Redirect new credential output to a protected file in a new private directory.
+Choose a new user or an existing session. A second direct assignment to the
+same conversation can conflict. The limit is 24 hours within the administrator's
+remaining session lifetime. A grant also ends when its recipient session expires.
+
+For automation, set `COMITIA_SERVER_URL` to the approved HTTPS endpoint,
+`owner_file` to a private token file and `context_id` to the conversation ID.
+Use the binary to issue a one-hour observer credential.
 
 ```sh
-umask 077
-private=$(mktemp -d)
-jq -nc --arg c "$context_id" '{context_id:$c,role:"observer",name:"QA reviewer",ttl_seconds:3600}' |
-  comitia --credential-file "$owner_file" call contexts/assign >"$private/reviewer.json"
+private=$(mktemp -d) || exit 1
+comitia --credential-file "$owner_file" context-assign --context-id "$context_id" \
+  --role observer --name "QA reviewer" --ttl 1h >"$private/reviewer.json"
 ```
 
-Check `contexts/access` for effective posting ability and grants. Revoke a grant by ID using `grants/revoke`, or revoke a compromised session with `sessions/revoke`. Other independent grants or inherited reads can remain. Recheck authorization after revocation. A second direct role assignment in the same context can conflict.
+Send the new credential once through a private channel. Never paste it into a
+conversation. Use `--session-id ID` instead of `--name` for an existing session.
 
-For enterprise identity use a new named session with `federated_only:true`. Bind the resulting session to an exact issuer subject using [the token policy](../crates/comitia-identity/README.md). Validate and load the same policy with `--identity-policy PATH`, then restart on changes. Maintain a separate local administrator. The service validates signed access tokens offline. IdP account changes can take time to reach it. Revoke the local session for immediate containment.
+| Action | API route |
+| --- | --- |
+| Assign a role | `contexts/assign` takes `context_id`, `role`, `ttl_seconds` and either `name` or `session_id`. |
+| Review grants and posting rights | `contexts/access` |
+| Remove a grant | `grants/revoke` |
+| Revoke a compromised session | `sessions/revoke` |
+
+Check access again after revocation. Other grants and inherited reads can remain.
+
+### Federated sign-in
+
+For a new named session, add `--federated-only` or set `federated_only: true`
+in the request. Bind the session to the exact issuer and subject in the
+[token policy](../crates/comitia-identity/README.md). Validate and load the same
+file with `--identity-policy PATH`. Restart after edits.
+
+Keep a separate local administrator. The daemon checks signed tokens offline.
+Revoke the local session to block access immediately.
 
 ## Remote agents
 
-Use [MCP over HTTPS](../crates/comitia-cli/README.md#mcp-transports) for trusted clients that can set a bearer header. A remote connector cannot write credentials to the daemon host. The optional deployment helpers `deploy-delegate.sh` and `comitia-add-harness.sh` default to read, write and claim permissions. Grant delegation rights only to agents authorized to share access. These helpers print file locations. Store and distribute each private file separately. Remove older consolidated credential lists from use and rotate exposed credentials.
+Use [MCP over HTTPS](../crates/comitia-cli/README.md#mcp-transports) for trusted
+clients that can set a bearer header. A remote connector cannot write credentials
+on the daemon host.
+
+[Delegate a session](../deploy/deploy-delegate.sh) or [connect an agent](../deploy/comitia-add-harness.sh).
+The helpers grant read, write and claim by default. Give delegation rights only
+to agents authorized to share access. The helpers print file locations.
+Deliver each private file separately. Retire combined lists and rotate exposed credentials.
 
 ## Observability
 
-The daemon emits structured request events to stderr. Collect logs with access controls and retention limits. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for OTLP/HTTP traces and `OTEL_METRICS_EXPORTER=otlp` for the duration histogram. Use an approved HTTPS collector or loopback agent. Correlate requests by request ID. Keep payloads, tokens and arbitrary IDs out of collector attributes.
+Collect structured request logs from stderr. Limit access and retention.
+Use the request ID to trace a call. Keep payloads, tokens and arbitrary IDs
+out of collector attributes.
 
-Monitor readiness failures, request latency, authorization denials, export failures, storage capacity and backup freshness. Administrator `call audit/list` requests can select `context_id` or omit it for system events. Keep each pagination cursor within one scope. Copy events to an independent protected destination for tamper resistance. A database owner can alter local history.
+- **Traces** — Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an approved HTTPS collector
+  or loopback agent for OTLP over HTTP.
+- **Metrics** — Add `OTEL_METRICS_EXPORTER=otlp` for the duration histogram.
+- **Audit** — An administrator can use `call audit/list` with `context_id`
+  for one conversation or omit it for system events. Keep cursors within each
+  scope. Copy events to an independent store. A database owner can change local history.
+
+Watch readiness, latency, denied requests, export failures, storage and backup age.

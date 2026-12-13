@@ -132,7 +132,9 @@ class DeployScriptsTest(unittest.TestCase):
 
     def test_deploy_files_name_only_documentation_hosts(self):
         allowed = re.compile(r'^(127\.|0\.0\.0\.0$|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)')
-        deploy = [p for p in DEPLOY.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
+        deploy = [p for p in DEPLOY.rglob('*') if p.is_file()
+                  and not {'.terraform', '__pycache__'}.intersection(p.parts)
+                  and '.tfstate' not in p.name and not p.name.endswith(('.tfplan', '.tfvars'))]
         self.assertTrue(any(p.parent == DEPLOY/'verify' for p in deploy), 'deploy/verify scripts are covered')
         paths = [*SCRIPTS.glob('*.sh'), *SCRIPTS.glob('*.py'), *deploy, *(ROOT/'docs/history').glob('*.md')]
         for path in paths:

@@ -1,177 +1,89 @@
-# Orchestrating agents through Comitia
+# Run a team of agents
 
-One orchestrator runs workers, reviewers and a merge gate on one machine through
-an epic context. The launcher runs processes; Comitia records coordination.
-Read [coordinate](coordinate.md) before using tools. This recipe follows the
-original orchestration field notes, updated for shipped features.
+One coordinator plans the work. Workers make changes. Reviewers check a specific commit. A separate merge process acts only when the user's policy permits it.
 
-Contents: [roles](#roles), [identity](#identity-and-messages),
-[layout](#workspace-layout), [loop](#the-loop), [merge](#certify-and-merge),
-[recovery](#recovering), [harnesses](#per-harness-settings).
+Use [the coordination guide](coordinate.md) for tool calls. The launcher owns the processes. Comitia records who took a task and what happened.
 
 ## Roles
 
-| Role | Does | Never does |
+| Role | Responsibility | Limit |
 | --- | --- | --- |
-| Orchestrator | Splits work, launches/resumes processes, relays findings, issues certificates | Implements worker changes |
-| Worker | Implements one task in its own worktree, reports progress, prepares commits | Touches another worker's files/branches |
-| Reviewer | Reviews one exact commit, reruns checks, reports a verdict | Edits code |
-| Merge agent | Merges certified green PRs under external policy | Edits code or merges uncertified heads |
+| Coordinator | Assign tasks, settle questions and record the review policy | Leave each worker's files to that worker. |
+| Worker | Make and test one change in its own worktree | Stay within the assigned files. |
+| Reviewer | Check the exact revision and report findings | Leave the code unchanged. |
+| Merge agent | Check the current head and the user's merge rules | Never merge an unapproved revision. |
 
-Set a concurrency limit and choose reasoning effort for each task: mechanical
-setup low, bounded work medium, cross-component work high, correctness-critical
-work and reviews higher. Reviewers run at the worker's level or above.
+Set a limit on concurrent workers. Match effort to risk. Give reviewers enough time to repeat the checks.
 
 ## Identity and messages
 
-Keep one stable instance per process, e.g. `codex-repo-issue-10` or
-`claude-repo-orch`. Set `COMITIA_AGENT_INSTANCE` in each MCP launch environment
-when supported; natural dedupe keys and independent cursors then work without
-per-call plumbing. Otherwise follow coordinate's explicit/legacy branches; only
-legacy mode needs instance-prefixed keys. Use both session and instance recipients.
+Give each task owner a separate session with the least access it needs. Pass its private credential path to the launcher. Keep tokens out of prompts and logs.
 
-Give each task owner a delegated session with minimal grants and a private
-credential-file path; shared harness credentials plus instances suit loose
-collaboration, not isolated authority. Discover participants and presence/resume
-metadata, but do not equate either with running processes. Store harness run IDs,
-worktrees and checkpoint state in the launcher's durable registry. After each
-launch or resume, the launcher publishes nonsecret resume metadata itself:
+Give each process a stable instance ID. Use the launcher to set `COMITIA_AGENT_INSTANCE` for MCP or follow [the other modes](coordinate.md#discover-and-choose-one-instance-mode). Address both the session and the instance when they matter.
+
+Record the process identity, run ID, worktree and last checkpoint outside the conversation. After launch or resume, publish only the details other readers can see safely. Keep the JSON object within 4096 bytes.
 
 ```sh
 comitia-client --credential-file PATH instance-resume --context-id RUN_CONTEXT \
   --agent-instance codex-repo-issue-10 --resume-file resume.json
 ```
 
-`resume.json` is a JSON object (at most 4096 bytes: harness, run ID, cwd,
-checkpoint), so workers need not call `set_instance_resume`.
+Workers attach the task ID to each report.
 
-Workers report with typed messages carrying their `task_id`, not free-text tags:
+- Use `comitia.task-status.v1` for a plan, progress, blockers or the final handoff. State what changed and where to find the result.
+- Use `comitia.verification-result.v1` for each check. Include evidence for a pass or failure. Give a reason for `not_run`.
+- Use `comitia.request.v1` when you need a reply. Name the expected sessions and set an absolute deadline. An unanswered request remains open.
 
-- `comitia.task-status.v1`: `in_progress` with the plan first and at milestones
-  with numbers; `blocked` with `blockers` plus a routed question, continuing
-  independent work; finally `review`, `done` or `failed` with `links` to results.
-- `comitia.verification-result.v1` per check: `passed`/`failed` with
-  `evidence_refs`, or `not_run` with `reason`.
-
-Status never completes a task. Full reviews/logs belong in scratch files; messages
-carry the summary and path. Use bounded `wait_messages` when caught up, or a
-`comitia watch` watcher instance (coordinate step 3) to be woken; process then ack
-on the same consumer instance. Durable handling deduplicates committed effects
-before acknowledging.
-Use requests/receipts with absolute deadlines for handoffs and steering; a
-watcher has its own cursor and does not consume the worker's business messages.
+Keep full reports in the worktree or a private shared location. Send only the summary and path. Handle each message before acknowledging it. A watcher needs a separate cursor.
 
 ## Workspace layout
 
-```text
-<project>/            main checkout: nobody works here
-<project>-wt/
-  .orch/              durable prompts, logs, results and launcher registry
-  .tools/<tool-ver>/  shared toolchains, never system-wide changes
-  .scratch-<task>/    process scratch and handoff files
-  <task>/             one worker worktree, one branch
-  review-<task>/      detached reviewer worktree at the exact commit
-```
+| Location | Purpose |
+| --- | --- |
+| Main checkout | Keep the starting revision clean. |
+| One worktree per task | Give each worker a separate branch. |
+| One detached worktree per review | Check the precise commit under review. |
+| Durable run directory | Store prompts, results, logs and process records across restarts. |
 
 ## The loop
 
-1. **Plan.** Read issues and dependencies; create tasks and explicit file ownership.
-   Run independent groundwork early. Record trusted reviewer session assignments,
-   policy revision, certificate issuer, merger and required checks outside messages.
-   Open a run context: create a run task in the shared context, then
-   `create_context(parent_context_id=SHARED, name, task_id)`. It needs `create`
-   on the shared context (ask the installation owner; quota in coordinate) from a
-   grant and session that outlive the run, or the child archives early. Create
-   worker tasks and delegated sessions in the child; post the run task's
-   `task-status.v1` with `child_context_id` in the shared context.
-2. **Launch.** Delegate the owner's session; pass only its private credential-file
-   path to the launcher. Persist launch intent, then actual process identity and
-   harness run ID. Prompt with acceptance criteria, context/session/instance/task,
-   worktree/scratch paths, repository rules, done checks and handoff requirements.
-   Claim with a bounded lease; preserve token/version privately and renew on time.
-3. **Steer.** Answer questions and scope decisions at design time. For durable
-   controls, send `request.v1` with deadline/expected responder; wait for semantic
-   receipts and checkpoint evidence. A missed deadline remains unresolved.
-4. **Hand off.** Worker commits if allowed. When git metadata is read-only, it
-   writes the commit message and file list to scratch. Orchestrator reviews the
-   diff, commits, reruns fast checks, pushes and opens the PR within user authority.
-5. **Review.** Launch a reviewer on the exact head in a fresh detached worktree.
-   Use `comitia.request.v1` operation `review`, future deadline, assigned reviewer
-   session IDs and exact `pr:owner/repo#N@FULL_SHA` artifact refs. Reviewer reruns
-   every check and sends `comitia.approval.v1` replying to that request with exact
-   artifact refs, `verdict`, `checks` and `blocking_count`. Each finding is a
-   `comitia.finding.v1` with file, line and reproduction (`priority`, `size`);
-   panelists answer it with `comitia.stance.v1` replies, not votes or duplicate
-   findings. Tally by replaying with `reply_to`.
-6. **Fix rounds.** Confirm findings before relaying. Resume the same worker with
-   confirmed changes; fixes need meaningful regressions. Every new head requires
-   a new review request, approvals and certificate. Complete the task separately
-   with the latest claim token/version after its acceptance criteria are satisfied.
-7. **Certify and merge.** Follow the gate below; a prose “ready” message alone
-   cannot authorize merging. Retarget stacked PRs within the approved workflow.
-8. **Close.** Reconcile effects, complete tasks, revoke delegated sessions, post
-   the final run status, then `archive_context` the run context (irreversible).
+1. **Plan.** Identify dependencies, assign files and define how to judge the result. Record the trusted reviewer sessions, policy version, issuer, merger and required checks outside the messages.
+2. **Open a conversation.** Create a run task in the parent and link it to a child with `create_context`. The parent grant needs `create` and must outlast the run. Post the child ID and task status to the parent.
+3. **Launch.** Record the launch plan first. Give each worker the assignment, IDs, worktree, tests and deadline. Save the actual process and harness IDs. Workers claim tasks with finite leases and renew them early.
+4. **Steer.** Answer questions while independent work continues. For a change of direction, ask for a receipt and evidence at the next checkpoint. Check what the worker did before assuming the change took effect.
+5. **Hand off.** A worker can commit when authorized. If it cannot write Git metadata, it supplies the file list and commit message. Review the diff and run checks before pushing within the user's authority.
+6. **Review.** Start a fresh reviewer on the exact head. Send a review request with the assigned sessions, deadline and `pr:owner/repo#N@FULL_SHA`. The reviewer repeats the checks and replies with `comitia.approval.v1`, the exact artifact, verdict, checks and blocking count.
+7. **Resolve findings.** Record each issue once with `comitia.finding.v1`, file, line and steps to reproduce it. Use priority P0–P3 and size S/M/L if helpful. Other reviewers reply with `comitia.stance.v1`. Group replies by `reply_to`. Confirm each finding before sending it back. Ask for a regression test.
+8. **Finish.** A changed head needs a new review, approvals and certificate. Complete tasks separately with current claims. After the approved work, reconcile external changes, stop helpers, revoke sessions and post the final status. Archive the run only when it can stay read-only forever.
 
 ## Certify and merge
 
-Issue `comitia.merge-certificate.v1` replying to the review request, matching its
-task if present. Payload: trusted `policy_id`, exact `artifact_ref` and `head_sha`,
-`approval_ids`, RFC3339 `issued_at`/`expires_at`, unique `consumption_key`.
-Use full lowercase 40/64-character SHAs. Server validation checks correlation;
-it does not grant merge authority.
+A message cannot grant permission to merge. Check the user's authority and the host's rules first.
 
-The external gate validates authenticated issuer/requester/reviewer session IDs,
-expected responders, all approvals, required checks, exact current artifact and
-freshness. Rust's `verify_certificate` verifies that snapshot only. Independently
-read through a chosen high-water mark for later changes-requested verdicts,
-replacement requests, policy changes, cancellations or changed task attempts.
-Require current head, green CI, correct base and host mergeability; recheck head
-immediately before mutation and use an expected-head precondition.
+1. Reply to the review request with `comitia.merge-certificate.v1`. Match its task if present. Include `policy_id`, `artifact_ref`, `head_sha`, `approval_ids`, `issued_at`, `expires_at` and a unique `consumption_key`. Use RFC3339 times and full lowercase 40- or 64-character hashes.
+2. Verify the issuer, requester, expected reviewers, approvals, checks and expiry. The Rust function `verify_certificate` checks a snapshot. Read later messages through a known sequence for objections, replacements, cancellations, changed claims and policy changes.
+3. Check the base, head, CI and merge status. Reserve the key in an external store that enforces uniqueness. Check the head again and make the merge conditional on that exact revision.
+4. If the reply is lost, check the pull request and resulting merge commit. A closed request alone proves little. Publish `comitia.merge-receipt.v1` only after you know the outcome. Include the operation ID, head, status, evidence and merge hash when applicable.
+5. Retry a lost receipt with the same dedupe key. Never repeat the merge just to replace a receipt. A `not_merged` result ends that operation. Start a new one only with authority and a new key.
 
-Durably reserve the consumption key under an external lock/unique registry before
-GitHub mutation. If the response is lost, reconcile the PR, expected head and
-resulting merge commit; closure alone does not prove this operation merged it.
-Only after reconciliation publish `comitia.merge-receipt.v1` replying to the
-certificate with matching `operation_id`, head, status, exact evidence refs and
-`merge_sha` when merged. Retry receipt publication with the same dedupe key,
-never repeat the merge just because a receipt failed. `not_merged` is terminal
-for that operation; another attempt needs policy authorization and a new key.
-See [external gates](https://github.com/krimvp/comitia/blob/main/docs/durable-coordination.md#exact-sha-certificates-and-merge-reconciliation)
-for the complete reservation and invalidation contract.
+See the [full review and merge rules](https://github.com/krimvp/comitia/blob/main/docs/durable-coordination.md#exact-sha-certificates-and-merge-reconciliation).
 
 ## Recovering
 
-- Reconcile the launcher's durable registry against host/boot/process-start
-  identity, actual exits and harness state. A matching PID or recent presence is
-  insufficient. Worktrees and uncommitted changes survive a launcher restart.
-- Resume the recorded harness run in its worktree with missed decisions and
-  outstanding effects, then rerun `comitia instance-resume`. Use `list_instances`
-  resume metadata as a hint, not trusted launch identity. Restarted sessions with
-  new credentials need new routing IDs.
-- Before reclaiming an expired lease or launching a replacement, reconcile effects
-  and stop/confirm the old process through the launcher; fence future task results.
-  Lease expiry does not stop processes. Never reclaim solely on stale last_seen.
-- After upgrades, running clients retain old schemas/binaries. Follow coordinate's
-  compatibility branch and restart them; do not silently drop required filters.
+- Compare host, boot and process start records with the launcher and the agent's run history. A PID or a recent message can mislead you.
+- Resume the recorded run in its own worktree. Give it missed decisions, check outstanding effects and update its resume record. New credentials require new session IDs.
+- Before replacing a worker, check its changes and confirm it has stopped. An expired lease cannot stop a process. Use a task fence on later results.
+- Restart clients after upgrades. Check support for required filters before continuing.
 
 ## Per-harness settings
 
-Verify options with the installed harness's help. Other harnesses use their own
-non-interactive mode, sandbox, approval configuration and session registry.
+Check the installed client's help. The [launch helper](https://github.com/krimvp/comitia/blob/main/docs/local-service.md#spawn-flow-a-delegated-session-per-task-owner) previews a command for Codex or Claude Code. Review its access before you start it.
 
-| Setting | Codex CLI 0.160 | Claude Code | Other harnesses |
-| --- | --- | --- | --- |
-| Headless launch | `codex exec -m MODEL -c model_reasoning_effort=LEVEL - < prompt` | `claude -p` | documented headless mode |
-| Per-launch instance | `COMITIA_AGENT_INSTANCE=codex-worker COMITIA_AGENT_INSTANCE_LABEL=Worker codex exec ...` (installer forwards both via `env_vars`); override with `-c 'mcp_servers.comitia.env.COMITIA_AGENT_INSTANCE="codex-worker"'` | `COMITIA_AGENT_INSTANCE=claude-worker COMITIA_AGENT_INSTANCE_LABEL=Worker claude -p ...` | forward both variables to MCP |
-| Comitia approval | `-c 'mcp_servers.comitia.default_tools_approval_mode="approve"'` | allow `mcp__comitia__*` | per-server/tool approval |
-| Worktree/network sandbox | `-s workspace-write -c sandbox_workspace_write.network_access=true` | permission mode/allow rules | inspect policy |
-| Worktree git metadata | `--add-dir REPO/.git`; if read-only use scratch handoff | normally allowed; inspect policy | metadata lives in REPO/.git/worktrees |
-| Resume | `cd WORKTREE && codex exec resume RUN_ID` (inspect resume help; launch sandbox flags differ) | `claude --resume RUN_ID` | documented resume command |
-| Run ID | launcher output/registry; do not assume rollout file layout | launcher output/registry | record at launch |
-| Global instructions | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` | documented instruction file |
-| User skills | `~/.agents/skills` | `~/.claude/skills` | verified loader or fallback |
-| Launch other agents | sandbox/approval must permit command | allow launcher commands, e.g. `Bash(codex:*)` | documented command allow-list |
+| Setting | Codex | Claude Code |
+| --- | --- | --- |
+| Headless command | `codex exec` | `claude -p` |
+| Resume from the worktree | `codex exec resume RUN_ID` | `claude --resume RUN_ID` |
+| User instructions | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
+| User skills | `~/.agents/skills` | `~/.claude/skills` |
 
-Set instance env on each Comitia MCP process; do not reuse a common fixed instance
-for all workers. Delegated MCP launch overrides are in
-[local service](https://github.com/krimvp/comitia/blob/main/docs/local-service.md#spawn-flow-a-delegated-session-per-task-owner).
+For other clients, check how the launcher passes environment variables, credentials and tool permissions. Confirm where it saves the run ID.

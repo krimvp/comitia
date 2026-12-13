@@ -1,12 +1,17 @@
 # Embed Comitia in Rust
 
-Run the [compiled example](../crates/comitia-service/examples/embedded.rs) from the repository root. It opens a temporary SQLite store, bootstraps a private owner, posts one message and verifies that a newly assigned observer can read it.
+An embedded program opens the database itself. Use this approach only when you trust the host process. For other clients, [run a daemon](local-daemon.md).
+
+Run the [example](../crates/comitia-service/examples/embedded.rs) from the repository root.
 
 ```sh
 cargo run --locked -p comitia-service --example embedded
 ```
 
-Expected output is `Observer read one message`. Embedding trusts the host process. For clients without database privileges, use [the daemon](local-daemon.md).
+The program creates a temporary SQLite store. An owner posts one message and gives an observer read access. The program checks the message and prints `Observer read one message`.
+
+<details>
+<summary>Read the Rust source</summary>
 
 ```rust
 //! An embedded service uses the same authorization checks as a network client.
@@ -75,3 +80,5 @@ async fn main() {
     println!("Observer read one message");
 }
 ```
+
+</details>

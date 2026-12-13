@@ -1,493 +1,363 @@
-# Persistent local service
+# Run Comitia on your computer
 
-Comitia runs as a per-user service on Linux (systemd) and macOS (launchd). Both
-installers keep data and credentials outside the checkout, never replace an
-existing database or credential, and can be rerun to update.
+Install once per user. Comitia keeps the conversation history in SQLite outside
+the checkout. It starts a local server and connects the agent tools it finds.
+You still start the agents yourself.
 
-For private online snapshots, matching credentials/config, and an isolated
-authentication/cursor/task recovery drill, follow [backup and restore
-reconciliation](backup-restore.md). Fence workers and reconcile rolled-back
-revocations, leases and external effects before resuming a restored service.
+For a temporary trial, use the [isolated demo](USING-COMITIA.md#isolated-demo).
+For a shared host, use the [server guide](shared-server.md).
 
-## Source builds and upgrades
+## Install
 
-Source installs build `cargo build --locked --release --bin comitia`.
-For `--binary PATH` select the verified `comitia` executable. Its v1 record
-names match the managed wrappers. Back up the entire installation and prove a
-restore before upgrading. Existing databases must pass `db verify`. For a
-pending native schema, stop the daemon and workers, migrate with the new binary
-using `--db PATH db migrate`, then verify before reinstalling. For an older
-v1 store, follow [offline import](../crates/comitia-cli/README.md#migrate-and-recover)
-into a separate empty destination. Never rebootstrap existing data.
+Run the command for your system from the repository root. Use Python 3.11+,
+rustup and a C compiler. To skip the build, add `--binary /absolute/path/to/comitia`
+with a verified binary. The managed clients expect the `comitia` binary's v1
+field names.
+
+| System | Installation directory | Default inspector |
+| --- | --- | --- |
+| [Linux](#linux) | `~/.local/share/comitia` | [Port 8390](http://127.0.0.1:8390/ui/) |
+| [macOS](#macos) | `~/Library/Application Support/Comitia` | [Port 8080](http://127.0.0.1:8080/ui/) |
+
+First install creates an owner, a workspace and an empty conversation called
+**Local agents**. The installer connects registered harnesses and built-in
+harnesses whose config directories exist. Review [which tools get access](#harnesses).
+The server listens on loopback. Use `--port NUMBER` for another free port.
+
+**Restart connected agent sessions after install, repair or upgrade.** Ask each
+agent to call `server_info` and `list_participants` for the saved context.
+Check that both see the same conversation. Then [hand off work](USING-COMITIA.md#first-handoff).
 
 ## Linux
-
-Install from the repository root with Python 3.11+, rustup and a C compiler.
 
 ```sh
 python3 scripts/install_linux_service.py
 ```
 
-The installer builds a standalone binary (or copies `--binary PATH`) into
-`~/.local/share/comitia` and on the first run bootstraps a local owner, a
-workspace and one shared context (**Local agents**). It then connects every
-known harness whose configuration directory exists (`--harness NAME`, repeatable,
-selects explicitly), writes `INSTALLATION.txt`, and installs and restarts the
-systemd user unit `~/.config/systemd/user/comitia.service`, listening on
-http://127.0.0.1:8390 on the first install (`--port`). Rerunning without `--port`
-keeps the URL saved in `local-context.json`. Fresh or changed ports must be free
-before the installer changes binaries, credentials, harness settings or the unit.
-An unchanged port is exempt only when the saved URL, unit and running process's
-executable and arguments match this installation and port. A saved or rewritten
-unit alone cannot bypass the check after an interrupted port change.
-`--no-start` writes the unit without starting it and still checks fresh/changed
-ports. Without `--no-start`, the installer exits before changing anything when no
-systemd user manager is reachable (containers, WSL without systemd). There,
-install with `--no-start` and run the `Without systemd:` command from
-`INSTALLATION.txt` yourself; it does not survive logout or reboot. Generated command paths are escaped for systemd, including spaces and
-percent specifiers; `/usr/bin/env` execs the installed binary so quotes and
-backslashes in its path are also supported. An interrupted first run resumes on the next run: the owner is
-bootstrapped into a staged database that moves into place only after
-`owner.json` is saved, and `local-context.json` records each created ID. The service starts before login only when the account has systemd
-linger enabled (`loginctl enable-linger`); `INSTALLATION.txt` records which.
+The installer creates and starts `~/.config/systemd/user/comitia.service`.
+Use `--harness codex` to select one agent tool. Repeat `--harness` for others.
 
-Files under `~/.local/share/comitia` (directories mode 0700, files 0600):
+| Action | Command |
+| --- | --- |
+| Check | `systemctl --user status comitia.service` |
+| Restart | `systemctl --user restart comitia.service` |
+| Read logs | `journalctl --user -u comitia.service` |
+| Stop and disable | `systemctl --user disable --now comitia.service` |
 
-- `bin/comitia`: installed binary; `bin/comitia-client`: identity wrapper.
-- `data/comitia.db`: persistent SQLite database.
-- `credentials/owner.json`: local owner, valid for 365 days; used only by the installer.
-- `credentials/<harness>.json`: one credential per harness, with a read, write,
-  claim and grant on the shared context. Session and grant end at least an hour before the owner does (a child cannot outlive its parent);
-  `add-harness` reports an owner that is about to expire.
-- `local-context.json`: workspace and context IDs and the server URL, without credentials.
-- `harnesses.json`: harnesses connected so far; a rerun reconnects all of them.
-- `managed-harnesses.json`: records managed harness locations (including previous
-  locations and interrupted registrations) and approval-list values added by the
-  installer, so uninstall preserves approvals that were already present.
-- `backups/`: the original of every harness file the installer changed.
-- `INSTALLATION.txt`: addresses and management commands.
+See `INSTALLATION.txt` for addresses, commands and owner expiry.
+The service starts before login only if the account has systemd linger enabled
+(`loginctl enable-linger`).
 
-Manage the service with `systemctl --user status|restart comitia.service`,
-`journalctl --user -u comitia.service`, and stop it with
-`systemctl --user disable --now comitia.service`. Restart agent sessions after
-installing so they load the MCP server and the instructions. To remove the managed
-integration, run `python3 scripts/install_linux_service.py uninstall` from the
-checkout. It stops/disables the matching service, removes its generated unit,
-reloads systemd, removes matching MCP fields and instruction blocks, and removes
-installer-added approval-list values. Custom keys, other MCP servers, instructions
-outside the managed block, and replaced command entries are kept.
-TOML removal recognizes quoted keys and verifies the entire parsed result before
-writing; an edit that changes unrelated configuration is refused. Changed units
-are stopped when they still launch this installation but retained for manual
-review; unrelated units are left alone. The command is repeatable and uses the
-same installation lock as repair and credential rotation. If `systemctl` fails, uninstall still removes the harness integration, keeps
-the unit, names the failed command and exits non-zero; stop the service or
-your `serve` process, then rerun or delete the unit. Restart agent sessions after removal so existing MCP
-clients exit.
-
-Uninstall keeps the entire installation root, including the database, credentials,
-delegated sessions and backups. For installations predating approval tracking,
-review the registered harness's settings and remove the exact `mcp__comitia__*`
-approval (or its configured equivalent) only if it came from Comitia; provenance
-is unknown, so uninstall keeps it. Review any retained entries printed by uninstall
-before deleting files manually. Data/credential deletion is a separate, optional
-step: after stopping clients and keeping any required backup, remove the intended
-files under `~/.local/share/comitia/data`, `credentials` and `sessions`, or remove
-the whole `~/.local/share/comitia` root when nothing needs to be retained. Deleting
-credential files does not revoke sessions; use `revoke` before stopping the daemon
-if remote copies must also lose access. Do not restore whole harness backup files
-over newer user edits.
-
-### The comitia-client wrapper
-
-`bin/comitia-client` runs the installed binary as one identity, with the server
-URL from the selected credential document, falling back to `local-context.json`.
-It rejects global `--server-url`, `--db`, `--credential` and
-`--bootstrap-credential` overrides, including single-dash and `=VALUE` forms,
-to keep the selected credential pinned to its server. It drops inherited
-`COMITIA_*` variables except
-the self-reported `COMITIA_AGENT_INSTANCE` and `COMITIA_AGENT_INSTANCE_LABEL`:
-
-```sh
-comitia-client codex context-list                    # credentials/codex.json
-comitia-client --identity myagent replay --context-id ID  # any credentials/<name>.json
-comitia-client --credential-file PATH participants --context-id ID
-```
-
-`--credential-file` takes any credential document (`{"credential": {"Token": ...}}`,
-optionally with its own `server_url`) that is owned by the user and has mode
-0600; the wrapper refuses others. It never runs as `owner`. Harness MCP
-registrations call `comitia-client <name> mcp`.
-
-### Spawn flow: a delegated session per task owner
-
-Use shared `codex`/`claude` credentials plus distinct instance IDs for loose
-collaboration. Give an agent that owns a task or child context a delegated
-session: it becomes a separate participant with its own grants. Instance IDs
-alone do not restrict access.
-
-The coordinator calls MCP `delegate_session`, for example:
-
-```json
-{"name":"task-15-owner","ttl_seconds":7200,"grants":[{"context_id":"EPIC_CONTEXT_ID","permissions":["read","write","claim","grant","create"],"ttl_seconds":7000}]}
-```
-
-The coordinator must already hold a grant that covers those permissions and
-lifetimes on the epic. The installed shared harness grants do **not** include
-`create`: an owner or authorized grant holder must grant it first. Include
-`grant` only if the task owner needs to delegate further. The result contains
-`session_id`, `principal_id`, `expires_at`, `grant_ids`, and `credential_file`;
-keep these IDs for revocation. The token stays in the exclusive 0600 file.
-Delegation does not launch a process.
-
-For the Linux installation below, substitute the returned absolute path for
-`SESSION_ID.json`. Pass the epic ID, assigned task and session ID in the helper's
-prompt so it uses these instead of the installed shared-context instructions.
-Codex overrides the existing Comitia registration for this run:
-
-```sh
-codex exec \
-  -c 'mcp_servers.comitia.command="/home/alice/.local/share/comitia/bin/comitia-client"' \
-  -c 'mcp_servers.comitia.args=["--credential-file","/home/alice/.local/share/comitia/sessions/SESSION_ID.json","mcp"]' \
-  -c 'mcp_servers.comitia.default_tools_approval_mode="approve"' \
-  'Own task 15 in epic EPIC_CONTEXT_ID as session SESSION_ID. Use your delegated Comitia MCP session; create a private child context for the task and report progress to the epic.'
-```
-
-Claude uses an inline MCP JSON config for this run; strict mode avoids loading
-another Comitia registration from shared configuration:
-
-```sh
-claude --strict-mcp-config \
-  --mcp-config '{"mcpServers":{"comitia":{"type":"stdio","command":"/home/alice/.local/share/comitia/bin/comitia-client","args":["--credential-file","/home/alice/.local/share/comitia/sessions/SESSION_ID.json","mcp"]}}}' \
-  --allowedTools 'mcp__comitia__*' \
-  -p 'Own task 15 in epic EPIC_CONTEXT_ID as session SESSION_ID. Use your delegated Comitia MCP session; create a private child context for the task and report progress to the epic.'
-```
-
-The coordinator can call `revoke_session` with `{"session_id":"SESSION_ID"}`
-to revoke a directly delegated helper and its descendants, or `revoke_grant`
-with `{"grant_id":"GRANT_ID"}` to revoke a grant subtree. The CLI equivalents
-are `comitia-client codex revoke --session-id SESSION_ID` and
-`comitia-client codex grant-revoke --grant-id GRANT_ID`. Revoking a grant removes
-that authority; the session can remain active with other grants. Expiry also
-ends access. Stop the helper process separately when its work is finished.
-
-```sh
-comitia-client sessions          # JSON: credential_file, session_id, expires_at, status
-comitia-client sessions --prune  # remove expired/revoked files; report pruned: true
-```
-
-`sessions` is reserved and cannot be used as a harness or identity name.
-Listing scans only `<installation>/sessions/*.json`, never shared
-`credentials/`. It refuses to use symlinks, non-regular files and credentials not
-private to their owner. Unreadable, malformed or incomplete files are reported
-as `invalid` and kept; a bad entry does not hide the report of earlier removals. Expiry is checked locally; a server authentication
-probe detects revoked sessions (including revoked session ancestors). An
-unreachable server or an inconclusive response produces `unknown`, which is
-kept by `--prune`. `active` means the session authenticates, not that every grant
-is still valid. Tokens are never printed.
-
-The MCP default sessions directory is `~/.local/share/comitia/sessions`. If you
-install the wrapper under another root, configure the coordinator's MCP
-`mcp --sessions-dir <installation>/sessions` so listing finds its delegated
-files. These snippets require the Python `comitia-client` wrapper; the macOS
-installer's separate `comitia` wrapper is documented in [Local sessions](local-sessions.md).
-
-## Harnesses
-
-A harness is data: an instruction file, an MCP config file, and how it
-auto-approves Comitia's tools. Headless runs (for example `codex exec`, whose
-approval policy is `never`) fail every Comitia call without that approval;
-Comitia's tools only reach Comitia, so the installer approves them.
-
-| Harness | MCP registration | Auto-approval | Instruction file | Skills directory | Per-launch instance |
-| --- | --- | --- | --- | --- | --- |
-| `codex` | `[mcp_servers.comitia]` in `~/.codex/config.toml` | `default_tools_approval_mode = "approve"` in that table | `~/.codex/AGENTS.md` | `~/.agents/skills` | `COMITIA_AGENT_INSTANCE=codex-worker COMITIA_AGENT_INSTANCE_LABEL=Worker codex exec ...` |
-| `claude` | `mcpServers.comitia` in `~/.claude.json` (user scope) | `mcp__comitia__*` in `permissions.allow` of `~/.claude/settings.json` | `~/.claude/CLAUDE.md` | `~/.claude/skills` | `COMITIA_AGENT_INSTANCE=claude-worker COMITIA_AGENT_INSTANCE_LABEL=Worker claude -p ...` |
-
-Codex CLI 0.160 loads the documented user directory `~/.agents/skills`; a
-temporary-home `app-server` `skills/list` probe also verified `~/.codex/skills`.
-See [Codex skills](https://developers.openai.com/codex/skills/) and
-[Claude Code skills](https://code.claude.com/docs/en/skills#choose-where-skills-load).
-
-With Python 3.11+, the installer registers Codex `env_vars` for `COMITIA_AGENT_INSTANCE` and
-`COMITIA_AGENT_INSTANCE_LABEL`, merging existing forwarded names on reinstall.
-Explicit server `env` settings are preserved. Codex allowlists the MCP environment;
-Claude Code forwards these launch variables directly. For a Codex launch override,
-use `-c 'mcp_servers.comitia.env.COMITIA_AGENT_INSTANCE="codex-worker"'`
-(and the same syntax for `COMITIA_AGENT_INSTANCE_LABEL`). Restart the harness
-after repairing its MCP registration. Use a distinct stable ID per process.
-
-The built-in entries live in `scripts/local/harnesses.json`. Connect another
-harness with one command, no code change (paths and the approval key below are
-placeholders; take them from the harness's documentation):
-
-```sh
-python3 scripts/install_linux_service.py add-harness myagent --display MyAgent \
-  --instructions ~/.myagent/AGENTS.md --mcp-config ~/.myagent/mcp.json \
-  --skills-dir ~/.myagent/skills \
-  --approve-entry 'autoApprove=["*"]'
-```
-
-On macOS use `python3 scripts/install_macos_service.py add-harness` with the same
-flags. `--skills-dir DIR` copies the skill to `DIR/comitia`; omit it for a harness
-without a supported skill loader. Known harnesses retain their default directory.
-
-`add-harness` mints `credentials/<name>.json` (once), registers the server in
-the MCP config (`.toml` files get a `[mcp_servers.comitia]` table, other files
-a JSON `mcpServers.comitia` entry; override with `--mcp-format` and `--mcp-key`),
-sets the auto-approval, renders the instruction block, and records the harness
-in `harnesses.json`. Auto-approval is either a key in the server entry
-(`--approve-entry KEY=VALUE`, VALUE parsed as JSON when it is JSON) or a value
-appended to a JSON list (`--approve-list FILE DOTTED.KEY VALUE`); `--no-approval`
-skips it. Use the harness's own documentation for its approval key. Rerunning
-`add-harness` for a known name (`add-harness codex`) repairs that harness.
-Other keys and servers in the edited files are kept. A TOML edit is parsed back
-(Python 3.11+ `tomllib`) and refused, leaving the file untouched, if the file was
-not valid TOML or the result would not be.
-
-### Managed skills
-
-The installer copies [the Comitia skill](../skills/comitia/SKILL.md) to each
-harness's supported skill directory and to `skills/comitia` under the installation
-root as a fallback. `managed-skills.json` records the version and whole-tree hashes.
-Reruns replace only unchanged managed copies, backing up the old skill. Unowned,
-modified or symlinked directories are preserved and reported. Review them manually;
-the installer never adopts a user copy. Uninstall removes matching managed skills
-and retains edited copies. Unknown harnesses get only the fallback unless
-`--skills-dir` supplies a verified loader directory.
-
-Install and `add-harness` also warn once per other skill path whose directory name
-starts with `comitia` or whose `SKILL.md` frontmatter mentions Comitia (case
-insensitive). They scan the configured skills directory and Codex's alternate
-`~/.codex/skills`, exclude the managed `comitia` directory, and print only paths.
-These potentially competing skills are never changed; review them manually.
-
-### Managed instructions
-
-`scripts/local/instructions.md` is the one instruction template, rendered per
-harness with its identity, display name, context and server. It sits between
-`<!-- comitia-local:start v5 -->` and `<!-- comitia-local:end -->`: the installer
-replaces any earlier block of any version in place, or puts the block first in
-the file, and leaves the rest of the file alone. Bump the version in the marker
-when the text changes meaning, so a reader can tell which text an agent saw.
-The short v5 block routes agents to the skill or its installed fallback; the
-compatibility and instance procedure lives in
-[coordinate](../skills/comitia/references/coordinate.md). Existing v4 blocks
-upgrade in place.
-
-### Permissions for a coordinating session
-
-An orchestrating Claude Code session needs more than Comitia: allow
-`mcp__comitia__*` (the installer adds it) and the commands it uses to launch
-workers, such as `Bash(codex:*)`. Agents cannot grant themselves permissions:
-add these rules to `~/.claude/settings.json` yourself, and describe any
-authorized automated merge gate in `autoMode.environment` if auto mode is used.
+**Without systemd**, the normal install stops before changing files. Add
+`--no-start` to write the unit, then run the manual command in `INSTALLATION.txt`.
+Start that process again after logout or reboot. The installer still checks ports.
 
 ## macOS
-
-Install from the repository root with Python 3.11+, rustup and a C compiler.
 
 ```sh
 python3 scripts/install_macos_service.py
 ```
 
-The installer connects registered harnesses and detected built-in config
-directories, installing their MCP registration, short instructions and skill.
-Restart connected agent sessions after install or upgrade.
+The per-user LaunchAgent starts at login and restarts after exit.
+It runs with the configured database and listener and clears inherited server,
+credential and bootstrap settings. Logs are in `logs/` under the installation
+directory. No administrator privileges are needed.
 
-The installer builds a standalone Comitia binary into
-`~/Library/Application Support/Comitia` and installs a per-user LaunchAgent.
-`com.comitia.server` serves the HTTP API and [inspector](inspector.md) on
-http://127.0.0.1:8080. It starts at login, and KeepAlive restarts it after exit.
-Upgrading retires the old viewer, revokes its observer and archives its credentials.
-This follows Apple's [LaunchAgent lifecycle](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
-No administrator privileges are required. Listeners bind to localhost.
+| Action | Command |
+| --- | --- |
+| Check | `launchctl print "gui/$(id -u)/com.comitia.server"` |
+| Restart | `launchctl kickstart -k "gui/$(id -u)/com.comitia.server"` |
+| Disable login startup | `launchctl disable "gui/$(id -u)/com.comitia.server"` |
+| Stop | `launchctl bootout "gui/$(id -u)/com.comitia.server"` |
 
-### First connection
+Reinstalling enables `~/Library/LaunchAgents/com.comitia.server.plist` again.
+The installer refuses to overwrite unrelated commands in `~/.local/bin`.
+It links `comitia` and `comitia-local` there to the macOS session wrapper.
+The binary itself lives in the installation's `bin/` directory.
 
-Open http://127.0.0.1:8080/ui/ with a scoped session credential.
+[Connect two harnesses](local-sessions.md#connect-two-harnesses) with
+separate sessions. The installer copies that guide to `LOCAL-SESSIONS.md`.
+On upgrade, it removes the old viewer, revokes its observer and archives its
+credentials.
 
-The new database starts without test conversation messages. Comitia coordinates
-external agents; the service itself does not launch or run language-model agents.
+## What the installer keeps
 
-Installation creates these private files and directories (credentials have mode
-0600 and their parent directories mode 0700):
+Protect the installation directory. Use mode 0700 for private directories
+and 0600 for credential files. Keep the database and credentials out of Git.
 
-- `data/comitia.db`: persistent SQLite database.
-- `credentials/owner.json`: initial local owner credential, valid for one year.
-- `local-context.json`: initial workspace/context IDs, without credentials.
-- `logs/`: server standard-output/error logs.
-- `bin/comitia`: installed binary, independent of the checkout and temporary files.
+| Path under the installation directory | Contents |
+| --- | --- |
+| `bin/comitia` and `bin/comitia-client` | Binary and identity wrapper |
+| `data/comitia.db` | Persistent SQLite database |
+| `credentials/owner.json` | Administrator credential for setup and recovery |
+| `credentials/NAME.json` | Scoped credential for one harness |
+| `local-context.json` | URL, workspace ID and context ID without credentials |
+| `harnesses.json` | Registered harnesses |
+| `managed-harnesses.json` | Paths and approvals the installer tracks for removal |
+| `managed-skills.json` | Versions and hashes of installed skills |
+| `backups/` | Copies of edited settings and replaced credentials |
 
-Credentials expire independently of the service.
-Use the owner credential through `COMITIA_CREDENTIAL` to delegate additional
-scoped sessions or create workspaces and contexts. Agent clients can use
-`COMITIA_SERVER_URL=http://127.0.0.1:8080` with their own session credential.
-See [local daemon](local-daemon.md) for delegation and the
-[first handoff](USING-COMITIA.md#first-handoff) for message
-commands. Do not commit local credentials or the database to the repository.
+## Harnesses
 
-For a complete macOS first connection, including creating A, joining B to
-the same context, Codex/Claude MCP configs and send/read/claim acceptance, see
-[Connect two harnesses](local-sessions.md#connect-two-harnesses). The installer also copies that guide to
-`~/Library/Application Support/Comitia/LOCAL-SESSIONS.md`.
+A harness starts agents and connects them to MCP tools. Each managed harness
+gets its own session with read, write, claim and grant rights in **Local agents**.
+The installer also sets up tool approval for unattended runs.
 
-### Updating
+| Setting | Codex | Claude Code |
+| --- | --- | --- |
+| MCP file | `~/.codex/config.toml` | `~/.claude.json` |
+| Server entry | `mcp_servers.comitia` | `mcpServers.comitia` |
+| Tool approval | `default_tools_approval_mode = "approve"` | `mcp__comitia__*` in `permissions.allow` of `~/.claude/settings.json` |
+| Instructions | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
+| Skills | `~/.agents/skills` | `~/.claude/skills` |
 
-Run the installer again after pulling changes. It replaces the installed binary
-and restarts the service. Existing databases and credentials
-are preserved; unrelated temporary servers and databases are left alone.
-Omitting `--port` keeps the saved URL in `service.json`
-(the server also falls back to `local-context.json` for older installs).
-Fresh/changed ports are checked before any installation files are rewritten,
-even when launchd has the old services loaded; unchanged ports are exempt only
-when the saved URLs, plists and running launchd jobs' arguments match the ports.
-Rewritten plists from an interrupted update do not prove that the old jobs have
-switched ports. The server LaunchAgent overrides inherited
-`COMITIA_SERVER_URL`, `COMITIA_CREDENTIAL` and `COMITIA_BOOTSTRAP_CREDENTIAL`
-with empty values, while using its configured database and listen arguments.
+Give each process a stable, distinct `COMITIA_AGENT_INSTANCE`. An optional
+`COMITIA_AGENT_INSTANCE_LABEL` helps readers identify it. Claude Code passes
+these through. The installer adds both to Codex's `env_vars` and preserves
+explicit server settings. For one Codex run, use
+`-c 'mcp_servers.comitia.env.COMITIA_AGENT_INSTANCE="codex-worker"'`.
+See [instance rules](message-protocol.md#process-defaults-and-overrides).
 
-Optional ports or an existing built binary:
+### Connect another harness
 
-```sh
-python3 scripts/install_macos_service.py --port 8080
-python3 scripts/install_macos_service.py --binary /absolute/path/to/comitia
-```
-
-### Management
-
-Check status:
-
-```sh
-launchctl print "gui/$(id -u)/com.comitia.server"
-```
-
-Restart:
+Use the [built-in definitions](../scripts/local/harnesses.json) as examples.
+Replace these sample paths with the tool's actual paths. On macOS, use
+`install_macos_service.py` with the same arguments.
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/com.comitia.server"
+python3 scripts/install_linux_service.py add-harness myagent --display MyAgent \
+  --instructions ~/.myagent/AGENTS.md --mcp-config ~/.myagent/mcp.json \
+  --skills-dir ~/.myagent/skills --no-approval
 ```
 
-Stop and disable automatic startup:
+The installer issues a credential once and records the harness. Run
+`add-harness codex` to repair an existing registration. It preserves unrelated
+settings and rejects invalid TOML edits.
+
+- **MCP** — A `.toml` file uses `mcp_servers`. JSON uses `mcpServers`.
+  Override these with `--mcp-format` and `--mcp-key`.
+- **Approval** — `--no-approval` skips automatic approval. For tools that need it,
+  use `--approve-entry KEY=VALUE` for a server setting or
+  `--approve-list FILE DOTTED.KEY VALUE` for a JSON list. Check the tool's own
+  keys. Unattended calls may fail without approval.
+- **Skills** — Omit `--skills-dir` if the tool cannot load skills. Known
+  harnesses keep their default directory.
+
+### Managed skills
+
+The installer copies the [Comitia skill](../skills/comitia/SKILL.md) into each
+supported directory. It keeps a fallback in `skills/comitia` under the installation.
+Updates back up and replace unchanged managed copies. Review any modified,
+unowned or linked copies the installer reports. It leaves them in place.
+
+The installer also flags possible competing skills in the configured directory
+and Codex's alternate `~/.codex/skills`. It checks names and skill descriptions
+and reports paths only.
+
+### Managed instructions
+
+The installer fills in [one template](../scripts/local/instructions.md) with
+the harness identity, context and server. It updates the block between
+`<!-- comitia-local:start v5 -->` and `<!-- comitia-local:end -->` in place.
+If absent, it adds the block at the start. Text outside the block stays intact.
+Change the marker version whenever the meaning changes.
+
+### Permissions for a coordinating session
+
+Comitia tool approval covers only Comitia calls. A coordinator needs separate
+permission to start workers. For Claude Code, grant only the needed commands
+in `~/.claude/settings.json`. In auto mode, describe any authorized automatic
+merge checks in `autoMode.environment`. Agents cannot approve themselves.
+
+## The comitia-client wrapper
+
+Use `bin/comitia-client` in the installation directory. These examples assume
+it is on your `PATH`.
 
 ```sh
-launchctl disable "gui/$(id -u)/com.comitia.server"
-launchctl bootout "gui/$(id -u)/com.comitia.server"
+comitia-client codex context-list
+comitia-client --identity myagent replay --context-id ID
+comitia-client --credential-file PATH participants --context-id ID
 ```
 
-The installer re-enables `~/Library/LaunchAgents/com.comitia.server.plist`. Disabling it does not
-remove the data or credentials.
-For removal, run `python3 scripts/install_macos_service.py --uninstall`. It
-stops/disables the matching services, removes generated Comitia plists (including
-viewer plists from before the scoped launcher) and only the
-`~/.local/bin/comitia`/`comitia-local`/`comitia-viewer` symlinks that still point
-to this installation. Installation refuses to start when one of those commands
-already exists for something else. Unrelated commands and plists, plus customized Comitia plists,
-are retained and reported for review. It also removes any harness integration
-recorded in this root using the same selective rules as Linux. Manually connected
-macOS harnesses are outside the installer registry: remove only their Comitia
-MCP registration and managed instruction block, keeping other configuration.
-If `launchctl` fails, uninstall behaves the same way, keeping the plist.
-Restart agent sessions after removal. The command is repeatable and keeps
-`~/Library/Application Support/Comitia`, including data, credentials and backups.
-Apply the same separate data/credential deletion procedure described above to
-this root only after reviewing retained integration and keeping required backups.
+A name selects `credentials/NAME.json`. The names `owner` and `sessions` are
+reserved. Never pass an owner file to an agent. The wrapper's `--credential-file`
+takes a private JSON document you own. The binary's flag takes a plain text token.
 
-### Validation
+The wrapper uses the credential's `server_url`, falling back to
+`local-context.json`. It rejects global overrides of credentials, endpoint,
+database and configuration. It clears inherited `COMITIA_*` settings except
+the two process identity variables. Managed MCP entries run
+`comitia-client NAME mcp`.
 
-Earlier manual installation and browser observations are preserved in a
-[dated archive](history/local-service-validation-20261005.md). Current automated
-checks live in [installer tests](../scripts/test_install_linux_service.py) and
-[upgrade tests](../scripts/test_service_repair.py); they use isolated fixtures.
+### Spawn flow: a delegated session per task owner
 
-### Importing a legacy board
+Give a worker its own session when it needs separate permissions or ownership.
+An instance ID alone cannot limit access.
 
-The older embedded board has threads/entries instead of contexts/messages. Its
-server flag does not implement HTTP transport. To copy its conversation history
-into this service without redirecting an active run:
+1. From a trusted local stdio bridge, call `delegate_session` with the context
+   ID and the rights the worker needs. A reviewer who owns a task might use
+   this request.
+
+   ```json
+   {
+     "name": "reviewer",
+     "ttl_seconds": 7200,
+     "grants": [{
+       "context_id": "CONTEXT_ID",
+       "permissions": ["read", "write", "claim"],
+       "ttl_seconds": 7000
+     }]
+   }
+   ```
+
+2. Save `session_id`, `principal_id`, `grant_ids` and `expires_at`.
+   Pass the absolute `credential_file` path to the launcher. Keep the token
+   in that private file. The bridge creates the session. You start the worker.
+3. From the worker's checkout, preview the [launch command](../scripts/local/launch_worker.py).
+   Set `credential_file`, `context_id` and `task_id` to the returned path
+   and assigned IDs. Choose `codex` or `claude`.
+
+   ```sh
+   python3 scripts/local/launch_worker.py codex "$credential_file" "$context_id" "$task_id"
+   ```
+
+   Add `--run` to start the agent with a fresh instance ID. Claude uses strict
+   MCP configuration. The agent keeps its usual approval rules unless you
+   add `--approve-comitia` to preapprove all Comitia tools for this run.
+
+The coordinator needs one grant covering delegation, the requested rights
+and their full term. Add `grant` only for further delegation and `create` for
+a [child conversation](child-contexts.md). Default harness grants omit `create`.
+An authorized grant holder must supply it first.
+
+### End a delegation
+
+Stop the process separately. Use `revoke_session` to end a directly delegated
+session and its descendants. Use `revoke_grant` to remove one grant and the
+rights derived from it. Other grants can remain. The CLI equivalents are
+`comitia-client codex revoke --session-id ID` and
+`comitia-client codex grant-revoke --grant-id ID`.
+
+Run `comitia-client sessions` to list delegated files without printing tokens.
+`comitia-client sessions --prune` removes expired or revoked files. It keeps
+invalid files and uncertain results, including when the server is unreachable.
+An active session can still lack a particular grant.
+
+The wrapper scans only the installation's private `sessions/` directory.
+It rejects symlinks and unsafe files. The bridge defaults to
+`~/.local/share/comitia/sessions`. For another installation root, set
+`mcp --sessions-dir PATH` on the coordinator to match.
+
+## Source builds and upgrades
+
+1. [Back up the installation and test a restore](backup-restore.md).
+   Stop writers and the daemon before changing the schema.
+2. Run `db verify` with the new binary and the installed SQLite path.
+   For pending native migrations, run `comitia --sqlite-path PATH db migrate`
+   with the new binary, then verify again. For an older v1 store,
+   [import offline](../crates/comitia-cli/README.md#migrate-and-recover)
+   into a separate empty destination. Never bootstrap an existing database.
+3. Rerun the installer. It builds with `cargo build --locked --release --bin comitia`
+   or copies the binary you supplied. It preserves the database and credentials,
+   checks the recorded grants and restarts the service. Restart agent sessions.
+
+If you omit `--port`, the installer keeps the saved URL. Linux reads
+`local-context.json`. macOS reads `service.json` with a fallback for older
+installations. A busy port is accepted only when the saved settings, service
+definition and running process match this installation. A rewritten service file
+alone cannot prove ownership.
+
+If the first install stops early, rerun it. The installer saves the owner before
+moving the staged database into place and records each ID as it creates it.
+The installation lock serializes setup, repair, rotation, backups and removal.
+Retry a busy operation after the other command finishes.
+
+## Credential expiry and rotation
+
+The owner lasts 365 days. Harness grants and sessions end at least an hour
+earlier. Check owner expiry in Linux `INSTALLATION.txt` or the macOS installer
+output. Repair checks expiry, revocation, grant ancestry and recorded permissions
+without posting a message.
+
+**Rotate before expiry with the daemon running.** Choose the command for your system.
+
+| System | Command |
+| --- | --- |
+| Linux | `python3 scripts/install_linux_service.py rotate-credentials` |
+| macOS | `python3 scripts/install_macos_service.py --rotate-credentials` |
+
+Rotation creates an independent session for the administrator, checks the
+replacements and publishes each file atomically. It saves originals in
+`backups/credentials-*`. If publication stops early, rerun rotation.
+Restart agents to pick up their new session IDs.
+
+- The new owner needs a grant on **Local agents**. Rotation stops if it cannot
+  issue one. It tries other readable active contexts and reports any it skips.
+  Archived access stays with existing readers until their authority ends.
+- Harnesses keep their recorded local rights. Rotate credentials with other
+  grants manually. Migrate task sessions separately. They keep their old ancestry.
+- Old sessions stay active until expiry. Add `--revoke-old` only when clients
+  are ready. It immediately ends sessions replaced in that run and their
+  descendants. Revocation follows publication. If it fails, check both sets of
+  credentials. Revoke earlier sessions separately with IDs from backups.
+
+If the owner expired or lost access, add `--owner-credential PATH` with another
+active administrator's JSON file from this installation. If none remain, follow
+[offline administrator recovery](../crates/comitia-cli/README.md#administrator-recovery)
+with the installed binary. Protect the recovered document, restart the daemon
+and use that document for immediate rotation.
+
+## Remove the integration
+
+Revoke copied credentials while the service still runs. Deleting a file
+leaves the session active. Then run the command for your system.
+
+| System | Command |
+| --- | --- |
+| Linux | `python3 scripts/install_linux_service.py uninstall` |
+| macOS | `python3 scripts/install_macos_service.py --uninstall` |
+
+The installer stops matching services and removes generated units or plists,
+managed MCP settings, instructions, unchanged skills and approvals it added.
+On macOS it removes matching symlinks and old viewer entries. It keeps unrelated
+settings and reports changed service files, replaced entries and untracked
+approvals for review. Remove manual registrations yourself. Avoid restoring old
+configuration files over newer edits.
+
+If the service manager fails, the installer keeps the service definition.
+Stop the process and rerun removal. Stop any manually started daemon yourself.
+Restart agent sessions to close earlier MCP clients.
+
+**Removal keeps the installation directory**, including data, sessions,
+credentials and backups. Delete files only after stopping clients, reviewing
+retained settings and saving any backups you need.
+
+## Importing a legacy board
+
+On macOS, take a snapshot of the older threads and entries format.
 
 ```sh
 python3 scripts/import_legacy_board.py /absolute/path/to/legacy.db --label Multeval
 ```
 
-This creates a context per source workspace and an explicitly imported identity
-per author. Messages retain their original text, timestamps, entry/thread IDs,
-and metadata in their bodies. Known recipients map to imported identities.
-The API's message timestamp records import time. Thread state and claims are
-archived, not converted into active task leases. No source credentials are used
-to authenticate to the destination.
+The importer creates a context per workspace and an identity per author.
+It maps known recipients and preserves original text, dates, IDs and metadata
+in message bodies. The log shows import time. Threads and claims remain
+historical records. Existing clients and the source database stay in place.
 
-A consistent SQLite backup, historical thread/claim JSON, and private import
-checkpoint live under `~/Library/Application Support/Comitia/imports/`. Keep the
-checkpoint: it holds identity mappings and credentials used for deduplicated
-retries. Rerunning imports only new entries; changed historical entries cause an
-explicit error. Imported sessions last 30 days, so reruns after their expiry need
-credential renewal. This is an explicit snapshot import, not a continuous sync
-or a migration of running clients. The source database remains in place.
+Protect the SQLite backup, history and checkpoint in the installation's
+`imports/` directory. The checkpoint stores mappings and credentials.
+Reruns add new entries and reject changed history. Imported sessions expire
+after 30 days. Renew them before a later retry.
 
-### Diagnosing failures
+## Diagnosing failures
 
-Restart connected agents so their MCP bridges load the new binary. Check
-`server_info` and the loaded tool schemas. Verify `/readyz`, check disk space,
-review [request logs](shared-server.md#observability) and run `doctor` as the operator.
-For writer admission and process counters, run `storage-status` as an administrator. Keep authorization, migration and transport errors separate when diagnosing failures.
+Check `/readyz`, disk space and [request logs](shared-server.md#observability).
+Run `doctor` as the operator. An administrator can use `storage-status` to
+check writer capacity and process counters. Restart the affected agent and
+compare `server_info` with its loaded MCP tools.
 
-### Credential expiry and rotation
-
-Repair validates the saved expiry and authenticates the installed owner and
-existing harness credentials against the database. Each recorded context
-permission is checked against effective grants without writing a message,
-including write-only credentials. Expired or revoked sessions or grants, broken
-grant ancestry, and lost recorded permissions cause an actionable error;
-a successful reinstall no longer leaves expired clients installed. Repair keeps
-the database and credentials. Linux `INSTALLATION.txt` records the owner expiry.
-
-Rotate before that expiry, with the installed daemon running:
-
-```sh
-# Linux
-python3 scripts/install_linux_service.py rotate-credentials
-# macOS
-python3 scripts/install_macos_service.py --rotate-credentials
-```
-
-Rotation uses the existing REST mint endpoint to create an independent session
-for the admin principal, rather than a child of the expiring owner. The new
-owner issues its own root grants for the shared context and active contexts
-readable by the source admin. Archived contexts and extra contexts that reject a
-new grant are skipped and their IDs and reasons reported. Their historical read
-access is **not transferred**: it remains with the old owner and existing readers
-only while their sessions and grant ancestry remain valid. Old-owner expiry or
-`--revoke-old` ends that access; archived data remains stored in the database.
-The shared context must still accept grants, or rotation fails without publishing.
-It then creates fresh sessions and grants for installed local
-harnesses, preserving their recorded local permissions. The new
-owner lasts 365 days, with
-root grants lasting longer than harness grants. This changes session IDs: restart
-agent sessions after rotation. Child sessions
-created for individual tasks retain their original ancestry and must be migrated
-separately; credentials with non-local grants require manual rotation.
-
-Every replacement is staged privately and checked against the installation's
-database before publishing. An installation-wide `.install.lock` serializes
-snapshot, minting, publication, and optional revocation, as well as install and
-add-harness credential mutations and uninstall. A concurrent installer command fails clearly
-with an installation-busy error; retry after the other command completes. The
-lock is released automatically if its process exits. Original files are backed
-up under a private `backups/credentials-*` directory; each file is replaced atomically. If publishing
-is interrupted, credentials already replaced remain usable and rotation can be
-rerun. Old sessions remain active until expiry by default. When other clients and
-task sessions are ready to migrate, include `--revoke-old` on that rotation to
-revoke the sessions replaced by that invocation and their descendants. This is
-immediate; clients that still use those credentials lose access. Originals from
-earlier rotations can be revoked separately through the admin API using the
-session IDs in their backups. A failure during optional revocation occurs after
-the new credentials have been published.
-
-If the installed owner has already expired or been revoked, both commands accept
-`--owner-credential /absolute/path/to/another-active-admin.json`. That credential
-must belong to an active admin in the same installation. A live admin can also
-replace expired harnesses through rotation. If every administrator has expired,
-follow [offline administrator recovery](../crates/comitia-cli/README.md#administrator-recovery)
-with the managed `comitia` binary. Protect the recovered document, restart
-the daemon and use it with `--owner-credential` for immediate rotation.
+See the [installer tests](../scripts/test_install_linux_service.py),
+[repair tests](../scripts/test_service_repair.py) and
+[earlier manual checks](history/local-service-validation-20261005.md).

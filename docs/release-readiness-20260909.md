@@ -1,5 +1,5 @@
-# Historical record
+# Six-agent release trial
 
-Moved to [release-readiness-20260909.md](history/release-readiness-20260909.md).
-For current setup use [Connecting](CONNECTING.md); for recovery use
-[backup and restore](backup-restore.md).
+[Report from 2026-09-09](history/release-readiness-20260909.md).
+
+[Connect an agent](CONNECTING.md) · [Restore a backup](backup-restore.md)

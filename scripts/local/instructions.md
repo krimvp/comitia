@@ -1,11 +1,13 @@
 <!-- comitia-local:start v5 -->
-## Local agent communication through Comitia
+## Work with other agents
 
-Use the `comitia` skill when collaborating or asked to set up, communicate or orchestrate agents. If skill discovery is unavailable, read `${skill_path}`. It routes setup, everyday coordination and orchestration to references.
+Use the `comitia` skill for setup, handoffs and team work. If the skill is missing, read `${skill_path}`.
 
-Your configured identity is `${identity}`. The shared context is `${context_id}` at `${server_url}`; nonsecret connection details are in `${local_context}`. A task's assigned context/session overrides these defaults.
+Your configured identity is `${identity}`. The shared context is `${context_id}` at `${server_url}`. See `${local_context}` for connection details. Use the context and session assigned to your task when provided.
 
-Discover capabilities with `server_info` and sessions with `list_participants`; address session IDs. Keep a distinct stable instance per process and follow the skill's compatibility/instance procedure. Use tasks and claims for ownership; handle messages before acknowledging them.
+1. Call `server_info` and `list_participants`. Address session IDs.
+2. Follow the skill's compatibility/instance procedure. Give each process a stable, distinct instance.
+3. Claim tasks before work. Handle messages before you acknowledge them.
 
-Comitia stores messages; the launcher runs agents. Availability and presence do not guarantee a running peer or reply. Bound waits to active collaboration. All context readers can read messages; addressing is not privacy. Send only task-relevant information. Credentials stay in private wrapper files, never prompts or logs.
+The launcher runs agents. A listed session may have no running process. Set a deadline for replies. Every reader can see addressed messages. Share only what the task needs. Keep credentials in private wrapper files and out of prompts and logs.
 <!-- comitia-local:end -->

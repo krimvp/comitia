@@ -1,103 +1,194 @@
-# Rust deployment rehearsal
+# Deploy Comitia
 
-This is an alpha deployment for a dedicated test database. Keep any previous deployment separate until the [cutover criteria](../../docs/rust-migration.md) pass. Use a same-host reverse proxy for HTTPS. The daemon binds only to loopback. Restrict access to the proxy, protect its logs, and keep bearer tokens out of URLs and process arguments.
+Comitia is in alpha. Use a separate test database until you meet the
+[release criteria](../../docs/rust-migration.md). Keep the previous service
+and its data intact.
+
+| Where you want to run it | Start here |
+| --- | --- |
+| Local machine with SQLite | [Try the demo](../../docs/USING-COMITIA.md#isolated-demo) |
+| Kubernetes with a test database | [Install the PostgreSQL pilot](quickstart.md) |
+| Kubernetes with your own PostgreSQL | [Helm](helm/README.md) or [Terraform](terraform/README.md) |
+| Linux host with PostgreSQL | [Stage a release](#signed-distribution-rehearsal), then choose [systemd](#linux-systemd) or [Docker](#docker) |
+
+The daemon listens on loopback. Put an HTTPS proxy on the same host or in
+the same pod. Restrict access, protect logs and keep tokens out of URLs and
+command arguments. Run commands from the repository root.
 
 ## Release checks
 
-Run `bash deploy/rust/rehearse.sh` from the checkout as an unprivileged user on an isolated Linux test host. In addition to the tools below, install cargo-audit, Grype, Helm 3 and systemd-analyze. Allow the scanners to refresh their databases. The script builds a locked release, stages a bundle signed with a disposable key and checks both pinned images. RustSec vulnerability findings or Grype findings rated high or critical block the rehearsal. Review all warnings. CI also checks both npm lockfiles.
+Use an unprivileged account on an isolated Linux host. Install Python 3.11+,
+rustup, a C compiler, Docker, OpenSSL 3, cargo-audit, Grype, Helm 3 and
+systemd-analyze. Allow the scanners to update their databases.
 
-The HTTPS drill runs the packaged daemon and the chart's TLS proxy in the network namespace of a disposable PostgreSQL container. The ports are published only on host loopback. The containers use the test user's nonroot UID to read temporary private bind mounts. The test checks a facilitator post, observer denial, MCP replay, lost database connections, liveness and readiness, graceful restart, de-duplication, revocation and log redaction. The PostgreSQL drill restores a protected dump to a separate database. Other checks exercise SQLite, token validation, telemetry and concurrent writers.
+```sh
+bash deploy/rust/rehearse.sh
+```
 
-Record the revision, digests, scanner database dates, results and elapsed times with the release. Repeat on the actual signed artifacts before promotion. This test never pushes an image, signs with production keys or contacts a cluster. Docker keeps local build layers.
+[The rehearsal](rehearse.sh) builds and signs a test bundle with a temporary
+key. It scans the runtime and proxy images, checks the service unit and tests
+SQLite, PostgreSQL, HTTPS, access control, replay, recovery and concurrent
+writes. It leaves local Docker layers. It never publishes images or contacts
+a cluster.
+
+RustSec findings and high or critical Grype findings block the release. Review
+warnings too. Record the revision, digests, scanner dates, results and elapsed
+time. Repeat the checks on the signed artifacts you plan to ship.
 
 ## Exercise locally
 
-Run from the repository root on Linux with Python 3.11+, rustup, a C compiler, Docker and OpenSSL. The test creates a temporary PostgreSQL 17 cluster, checks TLS, role separation, migration and activation, and runs the conversation contract suite. It also checks digest failures and rollback refusal. Omit the environment variable to run just the filesystem and signing tests after building. The signing test generates disposable keys.
+For a shorter check, build the binary and run [the deployment tests](test_deploy.py).
+They use a temporary PostgreSQL 17 database and disposable keys.
 
 ```sh
 cargo build --locked --release -p comitia-cli
-binary="$PWD/target/release/comitia-rs"
-COMITIA_DEPLOY_BINARY="$binary" python3 deploy/rust/test_deploy.py -v
-
-root=$(mktemp -d)
-version=$("$binary" version | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-digest=$(sha256sum "$binary" | cut -d' ' -f1)
-python3 deploy/rust/release.py --root "$root" --version "$version" stage \
-  --binary "$binary" --sha256 "$digest"
+COMITIA_DEPLOY_BINARY="$PWD/target/release/comitia-rs" python3 deploy/rust/test_deploy.py -v
 ```
 
-Calculating the digest locally demonstrates the workflow. For distributed artifacts, obtain the expected digest and version independently from authenticated release metadata. Digest mode checks integrity and the embedded version. The authenticated channel establishes who supplied the digest. Each release directory must be new. Use a trusted operator-owned root and parent directories inaccessible for writing by the runtime. Never let a service process replace its own binary or manifest.
+Omit `COMITIA_DEPLOY_BINARY` for the file and signature tests alone.
 
 ## Signed distribution rehearsal
 
-Use a trusted Linux build host with Python 3.11+, Cargo and OpenSSL 3. Build from the reviewed checkout with the native target and default features as shown above. On the signing host use an operator-controlled PEM private key, for example RSA 3072, mode 0600. Keep it outside the checkout and release bundle. OpenSSL prompts for an encrypted key's passphrase. Use a disposable key for rehearsals.
+### Build and sign
+
+Build on a trusted host from a reviewed checkout. Use the native target and
+default features. Keep the signing key outside the checkout and bundle.
+Use a private PEM file with mode `0600` and a disposable key for rehearsals.
 
 ```sh
 python3 deploy/rust/bundle.py --binary target/release/comitia-rs \
   --signing-key /secure/rehearsal.pem --output /secure/bundle
 ```
 
-The output must be a new directory. Discard incomplete output on failure. The helper uses offline [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) with the locked dependency graph to create a [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) SBOM. It records reachable normal and build dependencies for the host, registry archive checksums, and the binary hash. Workspace feature unification can include additional packages. The inventory excludes development-only edges, system libraries and the toolchain. It cannot prove the supplied binary was built from this checkout. Only sign artifacts produced and reviewed in the same trusted build.
+[The builder](bundle.py) needs a new output directory. Discard partial output.
+Its CycloneDX inventory uses locked, offline Cargo metadata. It covers the
+binary, registry checksums and reachable build and runtime packages. It
+excludes development-only dependencies, system libraries and the toolchain.
+Build and sign together so the inventory describes what you ship.
 
-Transfer the bundle's four files to the deployment machine. Provision the public key separately, verify its fingerprint through your release authority and protect it and its parent directories against changes. Install trusted copies of both Python helpers outside the bundle. Choose the expected version independently. Use a new release root for this example if you already rehearsed digest mode.
+### Stage and verify
+
+Transfer all four bundle files. Obtain the expected version and trusted public
+key independently. Check the key fingerprint with your release authority.
+Protect the key, [release helper](release.py), [bundle helper](bundle.py) and
+parent directories from writes by the service.
+
+Use an existing operator-owned release root and a new version directory.
+Set these shell variables for the commands below.
 
 ```sh
-root=$(mktemp -d)
+root=/opt/comitia
 version=0.1.0-alpha.6
 key=/etc/comitia/release-public.pem
+```
+
+```sh
 python3 deploy/rust/release.py --root "$root" --version "$version" stage \
   --bundle /incoming/bundle --trusted-key "$key"
 ```
 
-The helper checks the detached [OpenSSL signature](https://docs.openssl.org/3.0/man1/openssl-dgst/) over the version and the SHA-256 digests of both artifacts. It checks the staged copies before invoking the candidate for its embedded version. For signed releases append `--trusted-key "$key"` to **each** `migrate` and `activate` command below. Both operations recheck the signature and both digests before execution. Retain the approved verification key for each authorized rollback version. If a signing key is compromised, remove it from trusted deployment configuration and rebuild and re-sign from reviewed sources.
+The helper checks the signature, hashes and embedded version. It repeats
+verification before migration and activation. Retain trusted keys for approved
+rollback versions. If a signing key leaks, withdraw trust and rebuild and
+sign from reviewed sources.
+
+For a binary delivered through an authenticated channel, you can stage with
+`--binary PATH --sha256 DIGEST` instead of the bundle and key options. Obtain
+the digest independently. Omit `--trusted-key` in later steps only for that mode.
 
 ## Database provisioning
 
-1. Have the database administrator create a new dedicated database, then run `psql -X -d DATABASE -f deploy/rust/roles.sql` once. The script creates two cluster-wide login roles and revokes public database privileges. Keep unrelated applications off this database. Provision strong separate passwords using your secret manager. Restrict network access to the relevant hosts and force TLS.
-2. Create separate [TOML configurations](../../crates/comitia-config/README.md) for the migrator and runtime with `production = true`. Each references a mode 0600 URL file for its own role. Use `sslmode=verify-full` and an appropriate CA. Keep migrator credentials away from the daemon. The release script runs the binary without inherited environment overrides.
-3. With the service stopped and the release staged, review and apply the numbered migrations. Run the grant script through a protected psql connection as `comitia_migrator`. The two configurations must refer to the same database.
+**For a new database**, have the administrator run
+`psql -X -d DATABASE -f deploy/rust/roles.sql` once. [The script](roles.sql)
+creates two cluster-wide logins and revokes public database privileges. Keep
+the database dedicated to Comitia. Require TLS and restrict network access.
+
+Set separate passwords through your secret manager. Prepare two
+[configuration files](../../crates/comitia-config/README.md) for the same
+database. Set `production = true`. Each role needs its own private URL file
+with mode `0600`, `sslmode=verify-full` and a trusted CA.
+
+| Login | File | Purpose |
+| --- | --- | --- |
+| `comitia_migrator` | `migrator.toml` | Own the schema, apply migrations and grant access |
+| `comitia_runtime` | `runtime.toml` | Run the service with limited access |
+
+**Stop writers first.** Review the pending migrations. Set `DATABASE` in
+the command below to the verified database name and use a protected psql
+connection. Stop on any error.
 
 ```sh
 "$root/$version/comitia-rs" --config migrator.toml db status
-python3 deploy/rust/release.py --root "$root" --version "$version" migrate --config migrator.toml
-psql -X -U comitia_migrator -d DATABASE -f deploy/rust/grants.sql
-python3 deploy/rust/release.py --root "$root" --version "$version" activate --config runtime.toml
+python3 deploy/rust/release.py --root "$root" --version "$version" migrate \
+  --config migrator.toml --trusted-key "$key"
 ```
 
-From alpha.6, activation also runs `doctor`. In production, the daemon, direct service commands and `doctor` reject schema-owner credentials, missing writes or excess grants on protected tables. Use `db verify` for a schema check with the migrator or a read-only login. Reapply [runtime grants](grants.sql) as the schema owner and run `doctor` as runtime. Independently review inherited roles, ownership and grant options.
+Apply [runtime grants](grants.sql) as the schema owner. Review role membership,
+ownership and grant options separately.
 
-Activation verifies the candidate's digest, version, configuration and current database schema before replacing the relative `current` symlink atomically. It neither migrates data nor restarts a process. Runtime grants include read access to the SQLx ledger, insert and read access to audit events, narrow updates for revocations and leases, and deletion only for presence records. The database owner can still change history. Use an independent audit destination for tamper resistance.
+```sh
+psql -X -U comitia_migrator -d DATABASE -f deploy/rust/grants.sql
+python3 deploy/rust/release.py --root "$root" --version "$version" activate \
+  --config runtime.toml --trusted-key "$key"
+```
 
-4. Only for a fresh empty deployment, provision the owner offline with `"$root/current/comitia-rs" --config runtime.toml bootstrap --name owner`. Inject a one-time `COMITIA_BOOTSTRAP_CREDENTIAL` through a private launcher and capture stdout directly in a new private file with umask 077. Store the returned credential securely. Imported stores already have owners.
-5. Launch one deployment below. Check `GET /healthz` and `GET /readyz` on loopback, then exercise authenticated conversation access before opening proxy traffic.
+Activation checks configuration and schema. From alpha.6 it also runs
+`doctor` to check runtime rights. Success switches the `current` link.
+You still need to restart the process. Keep a separate audit copy because
+the database owner can change history.
+
+**Only on an empty installation**, run
+`"$root/current/comitia-rs" --config runtime.toml bootstrap --name owner`
+offline. Supply a one-time `COMITIA_BOOTSTRAP_CREDENTIAL` through a private
+launcher. Write stdout directly to a new private file with `umask 077`.
+Store the credential securely. Imported stores already have owners.
 
 ## Linux systemd
 
-The [unit](comitia-rs.service) expects a traversable release root at `/opt/comitia` with `current/comitia-rs`. Its dynamic service user receives a private copy of the root-protected runtime URL via systemd credentials. Provision `/etc/comitia/runtime.url` and any referenced CA outside the release tree. Keep the CA accessible to the service. Validate the installed paths and unit with `systemd-analyze verify` before enabling it. Migrations remain an explicit operator action. The service uses PostgreSQL and needs no writable persistent filesystem.
+The [service unit](comitia-rs.service) runs `/opt/comitia/current/comitia-rs`.
+Allow the service to traverse that path. Keep `/etc/comitia/runtime.url`
+under root control. systemd gives the service a private copy. Make the CA
+readable by the service. Run `systemd-analyze verify` on the installed unit
+before enabling it.
 
 ## Docker
 
-Build from the verified release directory alone, with a glibc Linux binary for the target architecture. The digest-pinned Wolfi image checks the binary during the build. The image runs as UID and GID 65532. Mount the runtime TOML and secret read-only, with the secret owned by that UID and readable only by it. A Linux host network makes the loopback listener available to the same-host proxy. For stronger network isolation, run the proxy in the same private network namespace instead. Publishing a bridge port cannot reach a container's loopback-only listener.
+Build from the verified release directory alone. Use a glibc Linux binary for
+the target architecture. The [image](Dockerfile) checks its version at build time.
 
 ```sh
 docker build -f deploy/rust/Dockerfile -t "comitia-rs:$version" "$root/$version"
+```
+
+Mount only `config.toml`, the runtime URL file and any private CA. Give UID
+65532 sole read access to the URL file. Keep owner and migrator credentials
+out of the container.
+
+```sh
 docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   --network host --pids-limit 256 --memory 1g \
   --mount type=bind,src=/etc/comitia/container,dst=/etc/comitia,readonly \
   "comitia-rs:$version"
 ```
 
-The mount contains `config.toml`, the runtime URL file and any private CA. Exclude all migrator and owner credentials. For CLI-only use, append `version` or `--config /etc/comitia/config.toml doctor` to the image name.
+On Linux the host proxy can now reach loopback. For stronger isolation, put
+both processes in one private network namespace. A published bridge port
+cannot reach the daemon's loopback address.
 
 ## Kubernetes
 
-Choose one database path and one release manager per installation. Both use a private HTTPS Service and an NGINX sidecar.
-
-- [Bundled PostgreSQL](quickstart.md) includes persistent storage, TLS, migrations and owner setup for a single-node pilot.
-- **External PostgreSQL** uses the database above and existing Secrets. Start with [pilot.example.yaml](pilot.example.yaml) and deploy with [Terraform](terraform/README.md) or [Helm](helm/README.md).
+Use one release manager. The [pilot](quickstart.md) includes PostgreSQL.
+For your own database, start with [the example](pilot.example.yaml) and
+choose [Helm](helm/README.md) or [Terraform](terraform/README.md).
 
 ## Upgrades and recovery
 
-Stage a new version alongside the old one. Drain writers, retain the previous configuration, take a consistent database backup and prove a restore in isolation. Repeat the migration, grant refresh and activation steps, then restart the unit or replace the container. Keep traffic closed until readiness and authorization checks pass.
-
-A downgrade requires `activate --allow-rollback` with the older version and matching runtime configuration. The old binary must still verify the database. If the schema has advanced beyond its support, restore a compatible snapshot into a separate database and verify that target first. After new writes, reconcile them before switching. Never edit the ledger or delete migrations to force a downgrade.
+1. Stage the new version alongside the old one. Keep the old configuration.
+2. Stop writes. Back up the database and [test a restore](../../docs/backup-restore.md).
+3. Repeat [migration, grants and activation](#database-provisioning). Restart
+   the service. Check `/healthz`, `/readyz` and authenticated access before
+   opening traffic.
+4. To revert, use `activate --allow-rollback` with the old version and its
+   configuration. If it cannot verify the schema, restore a compatible backup
+   into a separate database. Reconcile later writes before switching. Never
+   edit the migration ledger to force a downgrade.

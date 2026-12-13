@@ -1,47 +1,39 @@
-# scripts
+# Scripts
 
-Operator tools, automation and their tests. Users, the
-[agent skill](../skills/comitia/SKILL.md), the docs, CI and the installers call
-these by path, so they stay where they are.
+Run commands from the repository root. Start with the [demo](../docs/USING-COMITIA.md#isolated-demo)
+if you want to try Comitia without installing a service.
 
-## Product
+## Choose a task
 
-| Path | Purpose |
-| --- | --- |
-| `install_linux_service.py` | Install Comitia as a per-user systemd service and connect local harnesses ([local service](../docs/local-service.md)). |
-| `install_macos_service.py` | The same with launchd. |
-| `comitia_install.py` | Library shared by both installers: build, credentials, harness registration, skill install. |
-| `local/` | Installer data: `harnesses.json` (harness registrations) and `instructions.md` (the managed `AGENTS.md` block). |
-| `comitia_local.py` | Canonical local client: persistent HTTP by default, isolated scopes per run. |
-| `comitia_client.py` | `comitia-client`: run the installed binary as one local identity. |
-| `comitia_backup.py` | Online snapshots and isolated restore drills ([backup and restore](../docs/backup-restore.md)). |
-| `import_legacy_board.py` | One-time import of a legacy board snapshot, safe to rerun. |
+| Goal | Command | What it does |
+| --- | --- | --- |
+| Try a handoff | `bash scripts/demo.sh` | Starts a temporary SQLite service, sends a message and completes a task. Add `--serve` to try the inspector or MCP. |
+| [Install on Linux](../docs/local-service.md#linux) | `python3 scripts/install_linux_service.py` | Sets up a systemd user service and connects local agents. |
+| [Install on macOS](../docs/local-service.md#macos) | `python3 scripts/install_macos_service.py` | Sets up a LaunchAgent and local clients. |
+| [Connect two macOS sessions](../docs/local-sessions.md#connect-two-harnesses) | `bash scripts/local/pair.sh` | Uses the installed service to create sessions and complete a shared task. |
+| [Launch a task owner](../docs/local-service.md#spawn-flow-a-delegated-session-per-task-owner) | `python3 scripts/local/launch_worker.py --help` | Shows how to preview or start a worker with a delegated session. |
+| [Back up or restore SQLite](../docs/backup-restore.md) | `python3 scripts/comitia_backup.py --help` | Takes a private snapshot or tests a restore in isolation. |
+| [Back up PostgreSQL](../crates/comitia-postgres/RECOVERY.md) | `bash deploy/rust/postgres-snapshot.sh "$backup_dir"` | Uses the `comitia_backup` service to save the Comitia schema, data and checksum. |
+| [Import an old board](../docs/local-service.md#importing-a-legacy-board) | `python3 scripts/import_legacy_board.py --help` | Copies a snapshot and keeps a checkpoint for retries. |
 
-## CI and evaluation tooling
+## How the installers work
 
-| Path | Purpose |
-| --- | --- |
-| `stress_agents.py` | Bounded multi-process CLI stress test. |
-| `evaluate_agents.py` | Run and summarize single-agent, multi-agent and Comitia trials ([evaluation](../docs/evaluation.md)). |
-| `evaluation_fixture_runner.py` | Credential-free runner adapter for the fixtures in `examples/evaluation/`. |
-| `evaluation_jev_runner.py` | Runner adapter that grades trial artifacts with the Jev System One API. |
+Both installers use [comitia_install.py](comitia_install.py) to build the binary,
+issue credentials and register agent tools. The [harness list](local/harnesses.json)
+names the files to edit. The [template](local/instructions.md) supplies the managed instructions.
 
-## Tests
+[comitia_client.py](comitia_client.py) selects a local identity.
+[comitia_local.py](comitia_local.py) manages scoped macOS sessions.
+Use the installed wrappers to find the right database and credentials.
 
-CI runs every `test_*.py` here with `python3 -m unittest scripts/test_*.py`.
+## Tests and evaluation
 
-| Path | Covers |
-| --- | --- |
-| `test_install_linux_service.py`, `test_install_credentials.py`, `test_install_ergonomics.py`, `test_install_skills.py`, `test_service_repair.py` | Both installers, credentials, harness forwarding, skill installs, repair and removal. |
-| `test_comitia_client.py`, `test_comitia_backup.py` | The local client wrapper and backups. |
-| `test_stress_agents.py`, `test_evaluate_agents.py`, `test_evaluation_jev_runner.py` | The CI and evaluation tooling. |
-| `test_docs_structure.py`, `test_docs_onboarding.py` | Documentation contracts and the recipes in the docs. |
-| `test_deploy_scripts.py`, `test_nginx_edge.py` | The scripts and nginx configs in [`deploy/`](../deploy). |
+Use `bash scripts/check.sh` for [contributor checks](../CONTRIBUTING.md#test).
+Run the Python tests alone with `python3 -m unittest scripts/test_*.py`.
 
-## Rust service and deployment
-
-Source installers build `cargo build --locked --release --bin comitia`.
-Use `comitia` for managed credentials and v1 record names. See
-[deployment checks](../deploy/rust/README.md) for staging and recovery,
-[conformance](../tests/conformance/) for live service contracts and
-[migration checks](../tests/migration/) for legacy SQLite import.
+- [Stress tests](stress_agents.py) exercise concurrent CLI processes.
+- [Evaluation](../docs/evaluation.md) uses [evaluate_agents.py](evaluate_agents.py)
+  to compare runs. The [fixture runner](evaluation_fixture_runner.py) needs
+  no credentials. The [Jev runner](evaluation_jev_runner.py) uses the Jev System One API.
+- [Deployment checks](../deploy/rust/README.md), [conformance tests](../tests/conformance/)
+  and [migration tests](../tests/migration/) cover releases, live services and imports.

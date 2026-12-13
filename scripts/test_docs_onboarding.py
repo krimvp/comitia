@@ -30,7 +30,7 @@ class OnboardingContracts(unittest.TestCase):
         for name in ('comitia-client', 'comitia-local', 'demo-mcp', '--server-url', '/mcp', 'Authorization bearer header'):
             self.assertIn(name, guide)
         self.assertNotRegex(guide, r'/opt/comitia|already configured')
-        self.assertIn('agent_json', read('docs/USING-COMITIA.md'))
+        self.assertIn('bash scripts/demo.sh', read('docs/USING-COMITIA.md'))
         self.assertIn('credential-file', guide)
         forwarding = block(guide, '## Manual connection')
         self.assertIn('-L 127.0.0.1:18390:127.0.0.1:8390', forwarding)
@@ -48,7 +48,8 @@ class OnboardingContracts(unittest.TestCase):
 
     def test_complete_renewal_pair(self):
         guide = read('docs/task-validation.md')
-        recipe = block(guide, '## Complete lease loop')
+        self.assertEqual(block(guide, '## Complete lease loop'), 'bash scripts/demo.sh')
+        recipe = read('scripts/demo.sh')
         for op in ('tasks/create', 'tasks/claim', 'tasks/renew', 'tasks/complete'):
             self.assertIn(op, recipe)
         self.assertEqual(recipe.count("claim_token:.token"), 2)
@@ -67,14 +68,15 @@ class OnboardingContracts(unittest.TestCase):
 
     def test_macos_shared_context_and_configs(self):
         guide = read('docs/local-sessions.md')
-        recipe = block(guide, '## Connect two harnesses')
+        self.assertEqual(block(guide, '## Connect two harnesses'), 'bash scripts/local/pair.sh')
+        recipe = read('scripts/local/pair.sh')
         self.assertIn('--context-id "$context_id"', recipe)
         self.assertIn('session_a', recipe)
         self.assertIn('session_b', recipe)
         self.assertIn('[mcp_servers.comitia]', guide)
         self.assertIn('"mcpServers"', guide)
-        self.assertIn('task-claim', guide)
-        self.assertIn('"$HOME/Library/Application Support/Comitia/bin/comitia-local"', guide)
+        self.assertIn('task-claim', recipe)
+        self.assertIn('"$HOME/Library/Application Support/Comitia/bin/comitia-local"', recipe)
 
     def test_landing_starts_with_the_agent_setup_prompt(self):
         html = read('site/index.html')
@@ -83,13 +85,58 @@ class OnboardingContracts(unittest.TestCase):
         self.assertIn('docs/local-service.md', start)
         self.assertNotIn('install_linux_service.py', start, 'manual install steps belong in the docs')
 
+    def test_worker_examples_only_preview_the_delegated_session(self):
+        session, context, task = (letter * 32 for letter in "abc")
+        path = f"/private/demo sessions/{session}.json"
+        for client in ("codex", "claude"):
+            command = ["python3", "scripts/local/launch_worker.py", client, path, context, task]
+            output = subprocess.check_output(command, cwd=ROOT, text=True)
+            approval = "--allowedTools" if client == "claude" else "default_tools_approval_mode"
+            self.assertNotIn(approval, output)
+            self.assertIn(approval, subprocess.check_output(
+                [*command, "--approve-comitia"], cwd=ROOT, text=True))
+            env, executable, *args = shlex.split(output)
+            self.assertTrue(env.startswith(f"COMITIA_AGENT_INSTANCE={client}-"))
+            self.assertEqual(executable, client)
+            self.assertIn(path, output)
+            self.assertIn(task, args[-1])
+            self.assertIn(context, args[-1])
+            self.assertIn(session, args[-1])
+
+    @unittest.skipUnless(shutil.which('cargo') and shutil.which('jq'), 'requires cargo and jq')
+    def test_private_inspector_demo(self):
+        import time
+        import urllib.request
+        with tempfile.TemporaryDirectory(prefix='comitia-inspector-') as tmp:
+            log = Path(tmp) / 'startup'
+            env = dict(os.environ, TMPDIR=tmp, COMITIA_SERVER_URL='http://127.0.0.1:1',
+                       COMITIA_RS_SQLITE_PATH=str(Path(tmp) / 'unrelated.db'))
+            with log.open('w') as stream, subprocess.Popen(
+                ['bash', 'scripts/demo.sh', '--serve'], cwd=ROOT, env=env, stdout=stream
+            ) as process:
+                try:
+                    deadline = time.monotonic() + 180
+                    while 'Press Ctrl+C' not in log.read_text():
+                        self.assertIsNone(process.poll(), 'demo stopped before it was ready')
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.1)
+                    url = re.search(r'^Inspector (http://127[.]0[.]0[.]1:\d+/ui/)$', log.read_text(), re.M)[1]
+                    with urllib.request.urlopen(url, timeout=5) as response:
+                        self.assertIn(b'Comitia', response.read())
+                    token = Path(re.search(r'^Observer token file (.+)$', log.read_text(), re.M)[1])
+                    self.assertEqual(token.stat().st_mode & 0o777, 0o600)
+                    self.assertNotIn(token.read_text().strip(), log.read_text())
+                    self.assertFalse((Path(tmp) / 'unrelated.db').exists())
+                finally:
+                    process.terminate()
+                    process.wait(timeout=20)
+                self.assertFalse(token.parent.exists())
+
     @unittest.skipUnless(shutil.which('cargo') and shutil.which('jq'), 'cargo and jq are required for executable recipes')
     def test_executable_demo_and_lease_recipe(self):
         using = read('docs/USING-COMITIA.md')
-        setup = block(using, '## Isolated demo')
-        lease = block(read('docs/task-validation.md'), '## Complete lease loop')
-        handoff = block(read('docs/CONNECTING.md'), '## Temporary demo')
-        macos = block(read('docs/local-sessions.md'), '## Connect two harnesses')
+        self.assertEqual(block(using, '## Isolated demo'), 'bash scripts/demo.sh')
+        self.assertEqual(block(read('docs/CONNECTING.md'), '## Temporary demo'), 'bash scripts/demo.sh --serve')
         assignment = json.loads(block(using, '## Addressed messages', 'json'))
         assignment_template = shlex.quote(json.dumps(assignment))
         mcp_steps = [': >"$demo/mcp.token"']
@@ -118,14 +165,12 @@ class OnboardingContracts(unittest.TestCase):
             env.update(HOME=home, TMPDIR=home)
             # The documented launcher uses its saved credential, independent of the caller's environment.
             script = '\n'.join([
-                'set -eu', setup,
-                'trap \'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -rf "$demo"\' EXIT',
-                handoff,
+                'source scripts/demo.sh', 'demo_start', 'demo_launcher',
                 '''demo_call() { { printf '%s\\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs-test","version":"1"}}}'; cat; } | python3 tests/conformance/stdio.py "$demo/demo-mcp" mcp | jq -c 'if .error then error(.error.message) elif .id == 1 then . else empty end'; }''',
                 'COMITIA_CREDENTIAL=invalid "$demo/demo-mcp" server-info >/dev/null',
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"server_info\",\"arguments\":{}}}' | demo_call | jq -e '.result.structuredContent.result.features | length > 0' >/dev/null",
                 *mcp_steps,
-                lease,
+                'demo_lease',
                 """jq -e --slurpfile first "$demo/claim.json" '
                     .claim.token != $first[0].claim.token and
                     .claim.task.lease_version > $first[0].claim.task.lease_version
@@ -144,7 +189,7 @@ class OnboardingContracts(unittest.TestCase):
                 '''jq -n --arg url "$COMITIA_SERVER_URL" '{server_url:$url}' > "$mac_root/service.json"''',
                 '''jq -n --arg id "$workspace_id" '{workspace_id:$id}' > "$mac_root/local-context.json"''',
                 'chmod 600 "$mac_root/credentials/owner.json"',
-                macos,
+                'source scripts/local/pair.sh', 'pair_dir="$demo"', 'pair_sessions',
                 '''jq -e --arg task "$task_id" '.Task.ID == $task and (.Token | length > 0)' "$claim_file" >/dev/null''',
                 'test "$(jq -r .context_id "$file_a")" = "$(jq -r .context_id "$file_b")"',
                 f'''printf "%s" {assignment_template} | jq --arg task "$task_id" --arg recipient "$(printf "%s" "$session_b" | jq -r .session_id)" ' .task_id=$task | .recipient_session_ids=[$recipient]' > "$demo/assignment.json"''',

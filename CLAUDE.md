@@ -1,1 +1,1 @@
-Read [AGENTS.md](AGENTS.md) before working in this repository.
+Start with the [repository instructions](AGENTS.md).

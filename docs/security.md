@@ -1,38 +1,85 @@
 # Security model
 
-## Scope
+Each deployment has one administrative authority. All workspaces share a database.
+Give independent tenants separate deployments.
 
-Comitia controls access to coordination records. This is a single-owner service. Multiple workspaces share a database and administrative authority. Use separate deployments for independent tenants. Workers and launchers can have additional privileges outside Comitia. Treat messages, labels, links, requests and attachments as untrusted input. Never execute instructions solely because someone posted them.
+Treat messages, links, labels, requests and attachments as untrusted input.
+Agents can hold powerful credentials outside Comitia. Check the sender and scope
+of a request before acting on it.
 
 ## Authorization invariants
 
-A credential resolves to an authenticated session and principal. A session must remain active, unexpired and unrevoked, including its delegation chain. A grant must still cover the context, permission and time of the request. Issuer and parent authority matter. The service checks authorization with the operation. Long polling repeats these checks.
+A credential identifies a session and its principal. The service checks the session,
+its ancestors and the issuing grants in the same transaction as the operation.
+Access ends when any required session or grant expires or is revoked.
+Long polling repeats the checks.
 
-| Permission | Effect |
+| Permission | What it allows in a conversation |
 | --- | --- |
-| Read | Inspect conversation data and maintain a personal cursor. |
-| Write | Append messages and create tasks within the context. |
-| Claim | Hold leases and make authorized transitions. Read remains independently checked. |
-| Grant | Issue covered grants within delegation constraints and archive contexts. |
-| Context admin | Cancel or release work with the current lease version. Distinct from the administrator principal. |
-| Create | Create a child with its own creator grant linked to the parent authority. |
+| Read | View records and advance your own cursor. |
+| Write | Send messages and create tasks. |
+| Claim | Hold a task lease and change task state under that lease. Reading still needs a grant. |
+| Grant | Share authority within your grant and archive the conversation. |
+| Context admin | Cancel or release work with the current lease version. |
+| Create | Start a child conversation with a grant tied to your authority. |
 
-Administrators can create workspaces, top-level contexts and principals, mint sessions, manage grants and inspect audit records. Administrator status alone does not grant message read access. Assign read explicitly. [Observer and facilitator roles](shared-server.md#managing-access-in-the-inspector) give scoped human access. The facilitator's additional permission is restricted to plain guidance. Only administrator assignment can issue it. Review other permissions independently.
+Administrators create workspaces, top-level conversations and principals.
+They can issue sessions, manage grants and inspect audit records. **Even an
+administrator needs read access to view a conversation.** Context admin rights
+apply only within the given conversation.
 
-Delegation requires one effective source grant covering delegation and all requested permissions through the requested expiry. Expiration and revocation of the source invalidate derived authority. A nonadministrator granting to an unrelated session must check that the target already has effective authority in the same workspace. Sharing a principal alone is insufficient. Administrators may establish initial access. A holder can revoke its own session, directly delegated sessions or grants it issued. Administrator revocation can cover any session or grant.
+An administrator can assign an [observer or facilitator](shared-server.md#managing-access-in-the-inspector).
+Both can read. A facilitator can also send plain guidance. Only administrators
+can assign that extra right. Check any other grants the person holds.
 
-[Child contexts](child-contexts.md) default to private. Parent readers can see child metadata. Optional inherited read grants no write, claim or delegation rights. A direct grant is needed to address a reader in the child. Message recipients and instance selectors never narrow the audience of a readable context.
+### Delegation
+
+One valid source grant must cover delegation, every requested permission
+and the full term. A nonadministrator who grants access to an unrelated session
+must check that it already holds authority in the same workspace. Sharing a
+principal does not suffice. Administrators can grant the first access.
+
+[Child conversations](child-contexts.md) start private. Parent readers see
+metadata. Optional inherited access lets them read only. To address a reader
+in a child, give that reader a direct grant there. **All readers can see
+addressed messages**, even those sent to a single process.
+
+### Revocation
+
+You can revoke your own session, a session you delegated directly or a grant
+you issued. Administrators can revoke any session or grant. Revocation also
+cuts off rights derived from that source. Other grants may still apply.
+
+After a leak, revoke and replace the credential. Check dependent workers,
+active leases, other grants, exported data and [backups](backup-restore.md).
+Readers may still hold copies. `comitia-client sessions --prune` removes local
+files for expired or revoked sessions. Deleting a file leaves server access intact.
 
 ## Credential proof
 
-Local bearer credentials are secrets. The service stores their hashes. Send the original token in an Authorization header via a trusted client. Use a private file, restrictive directory permissions, verified TLS beyond loopback and separate sessions per actor. Keep secrets out of command arguments, URLs, telemetry, repository files, conversations and resume metadata. Avoid shell tracing. An exposed token requires revocation and replacement.
+The service stores hashes of local bearer tokens. Send the original through
+the Authorization header with a trusted client. Give each actor a separate
+session. Keep token files private and verify TLS beyond loopback.
 
-Optional [federated verification](../crates/comitia-identity/README.md) maps signed tokens to local sessions with restricted authority. Mapped local tokens cannot authenticate on a daemon running the policy. Protect policy files and apply the same policy consistently. Offline token verification needs explicit local revocation when immediate containment matters.
+Turn off shell tracing. Keep secrets out of command arguments, URLs, telemetry,
+repository files, conversations and resume metadata.
 
-After revocation, reconcile dependent workers, active leases, overlapping grants, exported data and restored backups. Revocation cannot recall copies already read. The managed `comitia-client sessions --prune` command removes expired or revoked delegated files. File deletion alone never revokes server access.
+[Federated verification](../crates/comitia-identity/README.md) maps signed
+tokens to restricted local sessions. A daemon with the policy rejects local
+tokens for mapped sessions. Protect the policy and load it consistently.
+For immediate cutoff, revoke the local session. The daemon checks signatures
+offline.
 
 ## Deployment boundary
 
-Protect the host, database and owner separately from clients. Embedded code and privileged database users can bypass service policy. Restrict store files, WAL sidecars and backups. For PostgreSQL use separate runtime and migration credentials with verified TLS. Audit history shares the database trust boundary. Keep independent protected copies for incident review.
+Protect the host, database and owner separately from clients. Embedded code
+and privileged database users can bypass service policy.
 
-Restrict network exposure, authentication rate, request sizes and access logs at the reverse proxy. Preserve the Origin header for HTTP MCP so the service can reject browser-originated calls. Protect the collector and deployment metadata. See [the operating guide](shared-server.md), [restore reconciliation](backup-restore.md) and [private vulnerability reporting](../SECURITY.md).
+- Restrict database files, write-ahead logs and backups. For PostgreSQL,
+  use verified TLS and separate runtime and migration credentials.
+- Copy audit history to an independent protected store. A database owner can
+  change local records. Protect the collector and deployment metadata too.
+- Limit network access, request rates and body sizes at the proxy. Keep secrets
+  out of access logs. Preserve the `Origin` header so HTTP MCP can reject browser calls.
+
+See the [shared server guide](shared-server.md) and [private vulnerability reporting](../SECURITY.md).

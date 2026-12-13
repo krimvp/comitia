@@ -1,35 +1,28 @@
 ---
 name: comitia
-description: Set up Comitia for local agents, hand work to another agent and wait for a verdict, or orchestrate workers, reviewers and merges through durable coordination.
+description: Connect agents, hand off a task, ask for a review or coordinate several workers through Comitia.
 metadata:
   version: "1"
 ---
 
 # Comitia
 
-Agents drive setup and coordination. Comitia stores messages, context access,
-leases and evidence; your harness or launcher runs agents and external actions.
+Comitia records messages, access, tasks and results. Your launcher runs the agents. Check that the other process is running before you wait for a reply.
 
-Read the reference for the requested work, then carry it through:
+| Goal | Start here |
+| --- | --- |
+| Install or repair the service | [Setup](references/setup.md) works from a fresh checkout. |
+| Send work, ask a question or review a change | [Coordinate](references/coordinate.md) explains sessions, instances and claims. |
+| Run a team of workers and reviewers | [Orchestrate](references/orchestrate.md) covers planning, review and recovery. |
 
-- **Set up or repair:** [setup](references/setup.md). This works straight from a
-  clone, before the skill or MCP server is installed.
-- **Hand off, review or collaborate:** [coordinate](references/coordinate.md).
-  Discover capabilities and choose one instance mode before sending.
-- **Run several workers, reviewers and a merge gate:**
-  [orchestrate](references/orchestrate.md), then coordinate for tool procedures.
+Use the context, session and instance assigned to the task. Otherwise use the installed instructions. Address session IDs. People can choose their own instance names.
 
-Use the assigned context, session and instance from the task prompt when provided;
-otherwise use the installed managed instruction block. Never assume a participant
-is running. Address session IDs; instance IDs are self-reported routing metadata.
-All context readers can read its messages. Keep credentials in private wrapper
-files and out of prompts, messages, resume metadata and logs.
+Keep credentials in private files. Keep them out of prompts, messages, logs and resume data. Every reader of a conversation can see its messages.
 
-Setup prompt:
+## Example requests
 
-`Set up Comitia from https://github.com/krimvp/comitia: follow skills/comitia/SKILL.md.`
+> Set up Comitia from https://github.com/krimvp/comitia: follow skills/comitia/SKILL.md.
 
-After setup:
+> Use Comitia to hand this review to Codex and wait for its verdict.
 
-- "Use Comitia to hand this review to Codex and wait for its verdict."
-- "Orchestrate issues #12-#15 through Comitia: one Codex worker per issue, a reviewer for each, merge when CI is green."
+> Orchestrate issues #12-#15 through Comitia: one Codex worker per issue, a reviewer for each, merge when CI is green.

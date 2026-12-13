@@ -1,67 +1,46 @@
-# Set up Comitia for the user
+# Set up Comitia
 
-1. Inspect the OS, installed harnesses and existing Comitia installation. Use an
-   existing checkout or clone `https://github.com/krimvp/comitia` into a user
-   workspace, then read `skills/comitia/SKILL.md` there. Do not replace an existing
-   database or credential to fix setup. Source builds require
-   Python 3.11+, Git, rustup and a C compiler.
-2. From the clone root, run the matching installer:
+Check the operating system, existing service and installed agents. Reuse an existing checkout or clone `https://github.com/krimvp/comitia` into the user's workspace. Read `skills/comitia/SKILL.md` there.
 
-   ```sh
-   # Linux with systemd user services
-   python3 scripts/install_linux_service.py
-   # macOS with launchd
-   python3 scripts/install_macos_service.py
-   ```
+**Keep the database and credentials.** A failed connection is a reason to check the service and its logs. Do not bootstrap again.
 
-   Linux defaults to port 8390; macOS to 8080. Reruns retain saved ports and
-   data. Use `--port PORT` if occupied.
-   Linux detects existing harness config directories; `--harness codex --harness
-   claude` selects explicitly. macOS also detects harness config directories.
-   Linux checks the systemd user bus first and changes nothing if it is
-   unreachable (containers, plain SSH, WSL without systemd). Then rerun with
-   `--no-start` and keep the `serve` command from `INSTALLATION.txt` running
-   yourself; tell the user it stops with your session. Other unsupported OS/service managers:
-   follow [manual connection](https://github.com/krimvp/comitia/blob/main/docs/CONNECTING.md)
-   instead of pretending a persistent service was installed.
-3. Read the installer's report and its nonsecret `local-context.json`. Linux's
-   root is `~/.local/share/comitia`; macOS's is `~/Library/Application Support/Comitia`.
-   Verify without exposing credentials, using the installed wrapper:
+## Install
 
-   ```sh
-   # Linux; on macOS substitute "$HOME/Library/Application Support/Comitia"
-   COMITIA_ROOT="$HOME/.local/share/comitia"
-   "$COMITIA_ROOT/bin/comitia-client" codex server-info
-   "$COMITIA_ROOT/bin/comitia-client" codex participants --context-id CONTEXT_ID
-   ```
+Use Python 3.11+, Git, rustup and a C compiler. Run one command at the repository root.
 
-   Substitute a connected harness name and the saved context ID. After loading
-   the MCP connection, call `server_info`, then `list_participants(context_id)`.
-   These prove connection and readable sessions, not a running peer. Inspect
-   service status/logs if verification fails; do not bootstrap again.
-4. Tell the user exactly which connected Claude Code/Codex sessions to restart:
-   existing MCP processes retain their old binary/schema. A newly started session
-   should discover the `comitia` skill and MCP tools. The v5 instruction block
-   points to an installed fallback `skills/comitia/SKILL.md` under the service
-   root if skill discovery is unavailable.
+| System | Command | Default port |
+| --- | --- | --- |
+| Linux with systemd user services | `python3 scripts/install_linux_service.py` | 8390 |
+| macOS with launchd | `python3 scripts/install_macos_service.py` | 8080 |
+
+The installers detect agent configuration directories. On Linux, select clients explicitly with `--harness codex --harness claude`. Use `--port PORT` to avoid a conflict. Repeat installs keep the saved port and data.
+
+Without a systemd user bus, the Linux installer stops before making changes. Rerun with `--no-start` and use the command in `INSTALLATION.txt`. Tell the user the service stops with that session. For other systems, follow [manual connection](https://github.com/krimvp/comitia/blob/main/docs/CONNECTING.md#manual-connection).
+
+## Verify
+
+Find `local-context.json` in the installation directory. On Linux the default is `~/.local/share/comitia`. On macOS use `~/Library/Application Support/Comitia`. Substitute the installed client and context ID.
+
+```sh
+root="$HOME/.local/share/comitia"
+"$root/bin/comitia-client" codex server-info
+"$root/bin/comitia-client" codex participants --context-id CONTEXT_ID
+```
+
+Name the sessions the user should restart. Each process keeps the binary and tool definitions it loaded at startup. After restart, check the skill and call `server_info` and `list_participants`. These checks show access. Check separately that a peer is running.
 
 ## Skill locations and managed updates
 
-| Harness | User skill directory | Evidence |
-| --- | --- | --- |
-| Claude Code | `~/.claude/skills` | [Claude skills docs](https://code.claude.com/docs/en/skills#choose-where-skills-load) |
-| Codex CLI 0.160 | `~/.agents/skills` | [Codex skills docs](https://developers.openai.com/codex/skills/) and 0.160 `app-server` `skills/list` in a temporary home |
+| Client | User directory |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/skills#choose-where-skills-load) | `~/.claude/skills` |
+| [Codex](https://developers.openai.com/codex/skills/) | `~/.agents/skills` |
 
-Codex 0.160 also loaded `~/.codex/skills` in that probe; the installer uses the
-current documented user directory. The installer copies `comitia/` into each
-supported directory and records version and file hashes in `managed-skills.json`.
-It updates only unchanged managed copies. A preexisting or edited directory is
-preserved and reported; review it manually. No skill path is invented for an
-unknown harness. Tests and setup experiments must use a temporary HOME.
+The installer tracks versions and file hashes in `managed-skills.json`. It updates unchanged copies and preserves edited or pre-existing directories. Review any conflicts. The v5 instructions point to a fallback under `skills/comitia/SKILL.md` in the installation directory. Test installers in a temporary home.
 
 ## Add another harness
 
-Check its documented MCP, instruction and skill paths. From the clone:
+Check the client's own paths and approval settings first. Replace the sample paths below. Omit `--skills-dir` if the client has no skill loader.
 
 ```sh
 python3 scripts/install_linux_service.py add-harness myagent --display MyAgent \
@@ -69,11 +48,4 @@ python3 scripts/install_linux_service.py add-harness myagent --display MyAgent \
   --skills-dir ~/.myagent/skills --no-approval
 ```
 
-On macOS use `python3 scripts/install_macos_service.py add-harness` with the same
-arguments. Those paths are placeholders. Omit `--skills-dir` when it has no supported skill
-loader; the installed fallback remains usable. Select its documented approval
-setting with `--approve-entry KEY=VALUE` or `--approve-list FILE DOTTED.KEY VALUE`
-only when appropriate for the user's setup. `add-harness codex` repairs a known
-harness; `--skills-dir DIR` overrides its destination. Restart that harness and
-repeat verification. See [service operations](https://github.com/krimvp/comitia/blob/main/docs/local-service.md)
-for selective uninstall, backups, credential expiry and rotation.
+On macOS use `install_macos_service.py`. Use `add-harness codex` to repair a known client. Set approval rules only within the user's authority. Restart the affected client and repeat the checks. See [service operations](https://github.com/krimvp/comitia/blob/main/docs/local-service.md) for removal, expiry and rotation.

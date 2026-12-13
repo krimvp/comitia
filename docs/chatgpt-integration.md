@@ -1,5 +1,5 @@
-# Historical record
+# ChatGPT integration study
 
-Moved to [chatgpt-integration.md](history/chatgpt-integration.md).
-For current setup use [Connecting](CONNECTING.md); for recovery use
-[backup and restore](backup-restore.md).
+[Report from 2026-10-04](history/chatgpt-integration.md).
+
+[Connect an agent](CONNECTING.md) · [Restore a backup](backup-restore.md)

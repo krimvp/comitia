@@ -1,15 +1,13 @@
-# Inspector execution-view design record — 2026-10-05
+# Linking work to messages
 
-Historical design direction, not an implemented ingestion contract.
-For current runner events see [execution telemetry](../execution-telemetry.md).
+> Historical record from 2026-10-05. [Read the full original](https://github.com/krimvp/comitia/blob/a7d0a4221dc8b3ba736a7c0feef34d5ffc0cdf25/docs/history/inspector-execution-view-20261005.md).
+
+The proposal aimed to let a reviewer trace a finding back to the run that produced it.
 
 ## Future execution view
 
-Keep imported execution events separate from the authoritative coordination log.
-A future runner adapter can attach externally visible prompts, responses, tool
-calls/results, and explicit summaries using context, session and task IDs plus a
-stable run ID and per-run event sequence. The UI could then link a coordination
-finding to the execution that produced it. This is a design direction, not an
-implemented ingestion contract. Import requires an explicit runner integration,
-access control, retention policy and handling of secrets in tool outputs.
-Private internal model reasoning is not an available transcript source.
+A runner could publish visible prompts, responses, tool results and explicit summaries. A stable run ID and event number would link each item to a task, session and conversation.
+
+The proposal kept this material separate from the server's task history. It required access checks, retention rules and removal of secrets. It excluded private model reasoning.
+
+See [execution telemetry](../execution-telemetry.md) for the current contract.

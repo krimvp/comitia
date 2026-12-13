@@ -1,20 +1,14 @@
-# Local macOS validation record
+# macOS service checks
 
-Archived 2026-10-05 from the local-service guide. These earlier observations
-have no recorded run date or source commit; they are not a new validation of
-the current installer. For current operations see [local service](../local-service.md).
+> Historical record from 2026-10-05. [Read the full original](https://github.com/krimvp/comitia/blob/a7d0a4221dc8b3ba736a7c0feef34d5ffc0cdf25/docs/history/local-service-validation-20261005.md).
 
-### Validation
+The original notes gave no run date or source revision. The date above marks the archive.
 
-Installed both services on macOS and confirmed authenticated context discovery
-through the API and viewer proxy. Terminated each service process and verified
-that launchd restarted it with a new PID, with the same context persisted in the
-database. Verified private credential-file permissions and viewer HTTP response.
-Actual reboot was not performed; login startup is configured through installed
-LaunchAgent plists with RunAtLoad and KeepAlive.
+## What passed
 
-Automatic-login checks verified initial connection and reload without a credential
-form, context discovery, demo/reconnect controls, no Authorization header or
-credential storage in the browser, and rejection of cross-origin requests,
-unrecognized Host headers, and all write/grant routes. The configuration endpoint
-returns only an automatic-login flag, never credential material.
+- Both services started. After each process stopped, launchd started a new process. The conversation survived.
+- Authenticated reads worked through the API and viewer proxy. Credential files had private permissions.
+- The browser reconnected without a login form. The configuration endpoint returned a flag and kept credentials on the server.
+- The viewer refused cross-origin requests, unknown host names, writes and grants.
+
+The team did not reboot the machine. See [current macOS setup](../local-service.md#macos).

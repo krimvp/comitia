@@ -169,10 +169,32 @@ def active_files():
             ROOT/'scripts/local/instructions.md', *sorted((ROOT/'skills/comitia').rglob('*.md'))]
 
 
+def guides():
+    # Include crate, deployment and script guides, not downloaded provider files.
+    return sorted(p for p in [
+        *ROOT.glob('*.md'), *ROOT.glob('docs/**/*.md'), *ROOT.glob('skills/**/*.md'),
+        *ROOT.glob('crates/**/*.md'), *ROOT.glob('scripts/**/*.md'),
+        *ROOT.glob('deploy/**/*.md'), *ROOT.glob('pkg/**/*.md')
+    ] if not {'node_modules', '.terraform'}.intersection(p.parts))
+
+
 class DocsStructure(unittest.TestCase):
+    def test_examples_are_short_and_parse(self):
+        import json
+        import subprocess
+        import textwrap
+        for path in guides():
+            for language, code in re.findall(r'^[ ]{0,3}```(sh|bash|json)\n(.*?)^[ ]{0,3}```', path.read_text(), re.M | re.S):
+                with self.subTest(path=path.relative_to(ROOT), language=language):
+                    if language == 'json':
+                        json.loads(code)
+                        continue
+                    self.assertLessEqual(len([s for s in code.splitlines() if s.strip()]), 5,
+                                         'Move long shell examples into a named helper.')
+                    subprocess.run(['bash', '-n'], input=textwrap.dedent(code), text=True, check=True)
+
     def test_local_links_and_anchors(self):
-        paths = [*sorted(ROOT.glob('*.md')), *sorted((ROOT/'docs').rglob('*.md')),
-                 ROOT/'scripts/local/instructions.md', *sorted((ROOT/'skills/comitia').rglob('*.md'))]
+        paths = guides()
         paths += [p for p in sorted((ROOT/'site').rglob('*'))
                   if p.suffix in ('.md', '.html', '.css', '.svg') and 'node_modules' not in p.parts]
         errors = [error for p in paths for error in link_errors(ROOT, p)]

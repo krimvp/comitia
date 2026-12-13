@@ -1,8 +1,15 @@
-# Code map
+# Find the code
 
-Follow a `messages/append` request from [the CLI](../crates/comitia-cli/src/) through [HTTP](../crates/comitia-http/src/), [service dispatch](../crates/comitia-service/src/lib.rs) and [message validation](../crates/comitia-service/src/ops/messages.rs) into [a storage transaction](../crates/comitia-storage/src/). A direct CLI request joins this path at the service. An MCP request first passes through [the tool registry](../crates/comitia-http/src/mcp.rs).
+## Follow a message
 
-| Concern | Location |
+1. The [CLI](../crates/comitia-cli/src/) or [MCP tool](../crates/comitia-http/src/mcp.rs) sends `messages/append`.
+2. The [HTTP adapter](../crates/comitia-http/src/) checks the request. A direct CLI call starts at the next step.
+3. The [service](../crates/comitia-service/src/lib.rs) checks access and [validates the message](../crates/comitia-service/src/ops/messages.rs).
+4. The [store](../crates/comitia-storage/src/) commits the transaction.
+
+## Find a change
+
+| Area | Location |
 | --- | --- |
 | Build, pinning and dependency resolution | [Cargo workspace](../Cargo.toml), [lockfile](../Cargo.lock), [toolchain](../rust-toolchain.toml) |
 | TOML and overrides | [comitia-config](../crates/comitia-config/) |
@@ -18,4 +25,4 @@ Follow a `messages/append` request from [the CLI](../crates/comitia-cli/src/) th
 | Onboarding | [skill](../skills/comitia/), [site](../site/), [docs tests](../scripts/test_docs_onboarding.py) |
 | Integration tests | [conformance](../tests/conformance/), [migration](../tests/migration/) |
 
-Start with [the contribution guide](../CONTRIBUTING.md) for executable checks.
+[Choose the tests to run](../CONTRIBUTING.md#test).

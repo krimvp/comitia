@@ -1,60 +1,49 @@
-# Contributing to Comitia
+# Contribute to Comitia
 
-Read [the architecture](docs/architecture.md) for boundaries and [the code map](docs/code-map.md) to locate a change. Report suspected vulnerabilities through [SECURITY.md](SECURITY.md).
+Read [how a request works](docs/architecture.md) and [find the code](docs/code-map.md). Report suspected vulnerabilities [in private](SECURITY.md).
 
 ## Build
 
-Use rustup with the [pinned toolchain](rust-toolchain.toml), a C compiler for bundled SQLite, Git and Python 3.11 or newer. Install jq for the executable onboarding tests, Node 22 and Playwright with Chromium for web tests, and Docker and OpenSSL for deployment rehearsals. Work from the repository root.
+Start at the repository root. Install Git, rustup, a C compiler for SQLite and Python 3.11 or later. Rustup uses the [pinned toolchain](rust-toolchain.toml).
 
 ```sh
 cargo build --locked -p comitia-cli
 target/debug/comitia version
-cargo build --locked --release -p comitia-cli
 ```
 
-The `comitia` and `comitia-rs` binaries share Rust implementation and commands. Use `comitia` for managed installations and compatible v1 record names, and `comitia-rs` for the release examples. Both support `call` with canonical JSON. Keep local builds under Cargo's target directory. Use [release staging](deploy/rust/README.md) to verify distributed artifacts. A local build alone provides no proof of publisher identity.
+Cargo builds two commands from the same code. The installers use `comitia` for compatibility with earlier clients. The [operator guide](crates/comitia-cli/README.md) uses `comitia-rs`. Keep binaries in Cargo's target directory.
 
 ## Test
 
-For a fast loop, run `cargo test --locked -p comitia-service` or the corresponding crate's tests. Before review, check every affected boundary. Use temporary homes, private directories, disposable stores and distinct ports. Never point a test at a user's running Comitia instance.
+For a quick check, run the tests for the crate you changed. For example, run `cargo test --locked -p comitia-service` after a change to permissions.
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-python3 -m unittest scripts/test_*.py
-node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
-python3 tests/conformance/run.py --binary target/debug/comitia --import-v1
-python3 tests/migration/sqlite.py --binary target/debug/comitia
-python3 crates/comitia-postgres/test_postgres.py
-```
+Use the [check script](scripts/check.sh) for work that crosses a boundary. Run the groups that cover your change.
 
-For browser checks, install the locked dependencies in both test directories. The two suites exercise the inspector against a real daemon and the static landing page.
+| Command | What it checks | Extra tools |
+| --- | --- | --- |
+| `bash scripts/check.sh docs` | Links, examples, the local demo and session handoff | jq |
+| `bash scripts/check.sh core` | Formatting, Clippy, workspace, Python and JavaScript tests | jq and Node 22 |
+| `bash scripts/check.sh storage` | Protocol, import, SQLite and PostgreSQL | Docker, OpenSSL and jq |
+| `bash scripts/check.sh browser` | Inspector and landing page in Chromium | Node 22 and npm. The script installs locked test packages and Chromium. |
 
-```sh
-npm ci --prefix pkg/httpapi/ui-tests/browser
-npm ci --prefix site/browser
-pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install --with-deps chromium
-COMITIA_BINARY="$PWD/target/debug/comitia" node --test pkg/httpapi/ui-tests/browser/*.test.mjs
-node --test site/browser/*.test.mjs
-```
-
-Run the [deployment checks](deploy/rust/README.md) for operator changes. Use `python3 tests/conformance/run.py --binary target/release/comitia --stress` for concurrent retries, ordering and restart coverage. Explain any missing verification in the review.
+Use disposable homes, private directories, test databases and free ports. Never run tests against someone's service. For releases, follow the [deployment checks](deploy/rust/README.md) on an isolated host.
 
 ## Change a protocol operation
 
-1. Start with a regression test that fails for the expected reason. Exercise the service with a real store or a client against a real daemon. Test positive and negative authorization, expiration and revocation.
-2. Keep policy in `comitia-service`. Validate request shapes and limits, decide whether the transaction writes, authorize the requested resource and record the appropriate audit event. Check idempotent retries and race behavior.
-3. Add the HTTP route to the allowlist. Check canonical and compatibility record names and avoid translating opaque envelope content. Preserve existing request forms and document intentional breaks.
-4. For MCP, add the tool, field schema and argument conversion in the registry. Confirm the advertised arguments work against a live server. Update capability discovery and [the skill](skills/comitia/SKILL.md) as appropriate.
-5. Update the CLI, UI, [message contracts](docs/message-protocol.md) and [conformance suite](tests/conformance/run.py) where affected. New sensitive inputs must stay out of request logs, traces, metrics and error messages.
+1. Write a failing test that uses a real store or daemon.
+2. Keep policy in `comitia-service`. Check permissions and read or change the record in one transaction. Record the audit event there too.
+3. Update the CLI, HTTP routes, wire formats, MCP registry, inspector and docs where needed.
+4. Test who can act, what happens when access expires and how the service handles retries or a race. Check that logs and traces omit private inputs.
 
 ## Change storage or deployment
 
-Add new numbered migrations for both engines. Released migration checksums and frozen import fixtures are immutable. Test fresh installation, upgrade, incompatible history, backup, restore, restart and cross-engine import. Review runtime grants separately from migration permissions. Include operator steps for downtime, rollback and data reconciliation.
+Add a numbered migration for each engine. Leave released checksums and frozen import fixtures intact. Test fresh installs, upgrades, incompatible history, backup, restore, restart and cross-engine import. Check the rights of both the migrator and the service.
+
+Document downtime, rollback and how to reconcile later writes.
 
 ## Review rules
 
-- Change public interfaces deliberately. Document behavior and compatibility effects in the same change.
-- Ask before adding dependencies. Commit necessary lockfile updates. Keep scripts on the Python standard library and browser dependencies isolated.
-- Keep documents within their reviewed budgets in [the documentation checks](scripts/test_docs_structure.py). Test examples as written. Check internal links and distinguish historical evidence from current deployment guidance.
+- Ask before adding dependencies. Commit lockfile changes with the code. Keep Python scripts on the standard library.
+- Explain changes to public interfaces and update the [compatibility tests](tests/conformance/).
+- Keep guides short. Put longer examples in tested helpers. Check [links and word budgets](scripts/test_docs_structure.py).
+- Report the checks you ran, failures you found and anything you could not verify.

@@ -1,18 +1,9 @@
-# Security policy
+# Report a security issue
 
-## Supported versions
+Use **Security → Report a vulnerability** on GitHub. If that option is missing, ask the repository owner for a private channel. Keep the details out of public issues, discussions and pull requests.
 
-Only the `main` branch is supported. Security fixes land
-there and are not backported.
+Include the affected commit, the steps to reproduce the problem and what an attacker could read or change. Remove tokens, keys and private messages from examples.
 
-## Reporting a vulnerability
+We fix security issues on `main`. We do not backport fixes.
 
-Please do not open a public issue, pull request or discussion for a suspected
-vulnerability. Report it privately with GitHub's private vulnerability
-reporting (the **Report a vulnerability** button under the repository's
-**Security** tab). If that option is not available, contact the repository
-owner through GitHub and ask for a private channel before sharing details.
-
-Include the affected commit, how to reproduce the problem and what an attacker
-gains. The threat model and authorization invariants are described in
-[docs/security.md](docs/security.md).
+[How Comitia controls access](docs/security.md)

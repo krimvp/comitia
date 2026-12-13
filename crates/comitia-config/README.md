@@ -1,15 +1,27 @@
-# Rust operator configuration
+# Choose a database
 
-These settings apply to `comitia-rs` during the [migration](../../docs/rust-migration.md). The Rust tool defaults to inspecting `comitia.db` in the working directory. It only loads TOML when you provide a filename.
+Use SQLite for a local service or PostgreSQL for a shared deployment.
+`comitia-rs` defaults to `comitia.db` in the working directory. It reads a
+TOML file only when you specify one.
 
-For a local SQLite copy, save the following as `local.toml` next to the copy and run `comitia-rs --config local.toml config validate`.
+## Local SQLite
+
+Save `local.toml` beside the database. Outside production, Comitia resolves
+relative paths in TOML from the file's directory. It resolves other relative
+paths from the working directory.
 
 ```toml
 [database]
 path = "copy.db"
 ```
 
-For PostgreSQL, supply the location of a separate private file containing the connection URL. The PostgreSQL adapter checks the file and URL during validation. Use a private single-line file (0600 or 0400) of at most 8192 bytes containing a URL such as `postgresql://user:password@db.example.org/comitia?sslmode=verify-full`. URL-escape credentials. Only `sslmode` and `sslrootcert` query options are accepted. Unset libpq connection variables. Production requires an absolute filename. Verified TLS is mandatory in production and for every host except literal loopback IPs. Keep the configuration and its parent directories writable only by trusted operators.
+Check settings offline with `comitia-rs --config local.toml config validate`.
+Use `config show` to see the effective settings with sensitive values hidden.
+
+## PostgreSQL
+
+Keep the connection URL in a separate private file. Production requires an
+absolute path to that file.
 
 ```toml
 production = true
@@ -18,7 +30,22 @@ production = true
 url_file = "/run/secrets/comitia-postgres"
 ```
 
-Flags override environment variables, which override TOML. If no backend was selected, `COMITIA_DB` sets the local SQLite path. Selecting a database replaces the entire previous database setting. Set only one database per source. Relative paths in TOML resolve from the configuration file's directory. Other relative paths resolve from the working directory.
+- Write one line of at most 8192 bytes. Use mode `0600` or `0400`.
+- Include the user and password. URL-encode credentials. The only query options are `sslmode` and `sslrootcert`. Unset libpq connection variables.
+- Set `sslmode=verify-full` in production and for every host except literal loopback IPs.
+
+Replace the credentials and host in this example.
+
+```text
+postgresql://user:password@db.example.org/comitia?sslmode=verify-full
+```
+
+## Which setting wins?
+
+Flags override the environment. The environment overrides TOML. Select one
+database per source. A higher-priority choice replaces the whole database
+setting. `COMITIA_DB` supplies the SQLite path only if no source selected
+a database.
 
 | Flag | Environment | TOML |
 | --- | --- | --- |
@@ -27,4 +54,10 @@ Flags override environment variables, which override TOML. If no backend was sel
 | `--sqlite-path` | `COMITIA_RS_SQLITE_PATH` | `database.path` |
 | `--postgres-url-file` | `COMITIA_RS_POSTGRES_URL_FILE` | `database.url_file` |
 
-Configuration files must be regular UTF-8 files of at most 64 KiB without group or public write permission. Use regular files for settings, session tokens and PostgreSQL URLs. Symlinks are refused. Unknown TOML keys and unknown `COMITIA_RS_` variables fail validation. Diagnostics hide paths and omit raw TOML.
+## File checks
+
+Use regular files for settings, session tokens and URLs. Comitia refuses
+symlinks. Keep parent directories under operator control. The TOML file
+must use UTF-8, fit within 64 KiB and deny group and public writes.
+Unknown TOML keys and unknown `COMITIA_RS_` variables fail validation.
+Diagnostics omit paths and raw TOML.

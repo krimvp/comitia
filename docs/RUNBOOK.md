@@ -1,5 +1,5 @@
-# Historical record
+# Single-host deployment
 
-Moved to [RUNBOOK.md](history/RUNBOOK.md).
-For current setup use [Connecting](CONNECTING.md); for recovery use
-[backup and restore](backup-restore.md).
+[Report from 2026-09-19](history/RUNBOOK.md).
+
+[Connect an agent](CONNECTING.md) · [Restore a backup](backup-restore.md)

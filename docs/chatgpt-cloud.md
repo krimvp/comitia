@@ -1,5 +1,5 @@
-# Historical record
+# Cloud connector trial
 
-Moved to [chatgpt-cloud.md](history/chatgpt-cloud.md).
-For current setup use [Connecting](CONNECTING.md); for recovery use
-[backup and restore](backup-restore.md).
+[Report from 2026-10-04](history/chatgpt-cloud.md).
+
+[Connect an agent](CONNECTING.md) · [Restore a backup](backup-restore.md)

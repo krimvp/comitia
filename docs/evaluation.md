@@ -1,268 +1,155 @@
-# Cost and quality evaluation
+# Compare cost and quality
 
-`scripts/evaluate_agents.py` compares single-agent, multi-agent, and
-Comitia-coordinated execution over the same cases and repetitions. Comitia does
-not launch models, so a provider-specific runner adapter performs each trial and
-reports usage and independently measured quality back to the evaluator.
+Run the same cases with three ways of sharing work. Keep the prompts, starting
+commit, time limits, tools, models and grading rules fixed. Compare each
+team's results with the single-agent baseline.
 
-The evaluator provides the parts that must stay consistent across modes:
+| Mode | Who does the work? |
+| --- | --- |
+| `single-agent` | One session implements and checks the change. |
+| `multi-agent` | A team delegates work through your usual system. |
+| `comitia` | The same team uses Comitia for handoffs. |
 
-- a complete, paired matrix of case, repetition, and mode;
-- a deterministic seed for each trial, derived from the benchmark seed and trial identity;
-- fixed quality checks and point limits declared before execution;
-- token costs derived from a versioned pricing snapshot, including cached input;
-- failed-run quality of zero and explicit coverage for incomplete cost capture;
-- per-mode quality, pass rate, cost, tokens, duration, and quality per dollar;
-- paired quality and cost differences from the single-agent baseline, with
-  deterministic bootstrap confidence intervals.
-
-Model APIs can remain nondeterministic even when given a seed. Repetitions capture
-some of that variation; record model snapshots and decoding settings in the spec's
-free-form `metadata` object.
+The [evaluator](../scripts/evaluate_agents.py) schedules trials and scores
+the results. Your runner launches agents and collects evidence.
 
 ## Credential-free smoke test
 
-The repository includes a concrete two-case fixture spec and a minimal runner
-adapter. It exercises argument passing, the balanced trial matrix, quality and
-cost validation, aggregation, and both JSON and Markdown output without calling
-a model or requiring credentials:
+Run this example from the repository root. It uses two cases and synthetic
+prices and scores. No model calls or credentials are needed.
 
 ```sh
-python3 scripts/evaluate_agents.py run \
-  --spec examples/evaluation/fixture-benchmark.json \
+python3 scripts/evaluate_agents.py run --spec examples/evaluation/fixture-benchmark.json \
   --runner ./scripts/evaluation_fixture_runner.py \
-  --output /tmp/comitia-fixture-results.json \
-  --markdown /tmp/comitia-fixture-results.md
-
-cat /tmp/comitia-fixture-results.md
+  --output results.json --markdown results.md
 ```
 
-The adapter reads the `fixture_quality_by_mode` scores and synthetic token usage
-from the spec, then prints the same JSON measurement a provider adapter would
-print. Those inputs are deterministic, although the evaluator records actual
-subprocess wall time. The resulting comparison is only a harness smoke test; its
-scores and prices are fixtures and are not evidence about agent performance.
-
-To build a real adapter, copy the argument parsing and output shape from
-`scripts/evaluation_fixture_runner.py` (or the [Jev grader runner](#jev-grader-runner)
-below), replace the fixture lookup with agent
-execution plus an independent grader, and report every model call. Keep fixture
-fields out of the real benchmark spec, and preserve grader evidence separately as
-described below.
-
-## Jev grader runner
-
-`scripts/evaluation_jev_runner.py` is a runner adapter that replaces the fixture
-lookup with an automated grader. It does not execute agents either: it reads the
-artifact an agent produced for the trial from the spec, asks the Jev System One
-API (`POST https://api.typesafe.ai/v1/systemone`, model `jev-latest`) one `noul`
-question per declared quality check over the state `{"task": ..., "artifact": ...}`,
-and prints the same JSON measurement as any other adapter. It uses only the
-standard library, reads the key from `TYPESAFE_API_KEY`, and times out after 30 s.
-
-The spec extension is per case:
-
-| Field | Meaning |
-| --- | --- |
-| `task` | The case description sent as `state.task`. |
-| `artifacts_by_mode` | Map from mode to the agent's output or transcript for that case: either the text itself or `{"path": "relative/file"}`, resolved relative to the spec file and confined to its directory. |
-| `quality_checks[].instructions` | Optional statement Jev judges for that check. Without it the runner asks whether the artifact satisfies the check named in `name`. |
-
-A check earns all of its points when its probability is strictly above 0.5 and
-zero otherwise. The run metadata keeps the evidence: the probability of every
-check, the model id Jev answered with, the artifact's SHA-256, and the seed. The
-evaluator stores runner metadata verbatim in the result document, so a Jev result
-is auditable per check without a separate evidence file.
-
-Jev is an automated grader in the sense of `GraderKind` `automated` in
-[the evaluation validator](../crates/comitia-service/src/ops/messages/protocol.rs): a grader that is separate from the agents under evaluation and
-whose evidence is calibrated probabilities, not a rerun of the agent. Reference
-it that way in `comitia.evaluation-result.v1` messages that cite a Jev-graded
-trial.
-
-A missing key, a missing artifact, an HTTP error, a timeout, a non-JSON body, or
-an answer that is not a `noul` probability is reported as `status: "failed"` with
-every check at zero, so the evaluator scores the trial as a failed run and never
-as a pass. `cost_complete` stays true when no request was sent and becomes false
-after a request whose usage is unknown.
-
-Usage is reported as one `model_calls` entry for `jev-latest`, so the spec must
-price that model. `examples/evaluation/jev-benchmark.json` pins the provider's
-published rate on 2026-09-17: USD 42 per billion input tokens (0.042 per million),
-with output tokens not billed (source: <https://typesafe.ai/>). Re-pin it before a
-trial; the rate is stated as subsidized and expected to move. The example has
-two cases with hand-written artifacts per mode and a known expected pattern:
-single-agent misses most checks, multi-agent misses one check per case, and
-comitia meets every check. Run it with:
-
-```sh
-TYPESAFE_API_KEY=... python3 scripts/evaluate_agents.py run \
-  --spec examples/evaluation/jev-benchmark.json \
-  --runner ./scripts/evaluation_jev_runner.py \
-  --output /tmp/comitia-jev-results.json \
-  --markdown /tmp/comitia-jev-results.md
-```
-
-The adapter's tests fake the HTTP transport; `COMITIA_LIVE=1` with the key adds
-one live run of the example:
-
-```sh
-python3 -m unittest scripts/test_evaluation_jev_runner.py
-```
+Open `results.md` for the comparison and `results.json` for individual trials.
+The [fixture runner](../scripts/evaluation_fixture_runner.py) tests the
+measurement process. Its scores tell you nothing about real agents.
 
 ## Benchmark specification
 
-Create a JSON file like this. Pricing is USD per million tokens and must be pinned
-to the date and provider terms used by the trial.
+Start from the [sample spec](../examples/evaluation/fixture-benchmark.json).
+Remove fixture scores, token usage and prices before a real trial.
 
-```json
-{
-  "schema": "comitia.eval-spec.v1",
-  "seed": 20260911,
-  "repetitions": 5,
-  "bootstrap_samples": 5000,
-  "runner_timeout_seconds": 1800,
-  "modes": ["single-agent", "multi-agent", "comitia"],
-  "cases": [
-    {
-      "id": "stale-lease-fix",
-      "weight": 1,
-      "pass_score": 8,
-      "quality_checks": [
-        {"name": "required-tests", "points": 6},
-        {"name": "regression-review", "points": 3},
-        {"name": "scope-discipline", "points": 1}
-      ]
-    }
-  ],
-  "pricing_usd_per_million_tokens": {
-    "provider/model-snapshot": {
-      "input": 2.0,
-      "cached_input": 0.5,
-      "output": 8.0
-    }
-  },
-  "metadata": {
-    "pricing_as_of": "2026-09-11",
-    "repository_commit": "FULL_COMMIT_SHA",
-    "temperature": 0
-  }
-}
-```
-
-Use several representative cases and at least five repetitions for a useful
-comparison. Keep prompts, starting repository state, time limits, tool access,
-model snapshots, and acceptance checks identical across modes. The only intended
-difference should be the coordination strategy:
-
-| Mode | Execution contract |
+| Field | What to set |
 | --- | --- |
-| `single-agent` | One model session owns implementation and verification. |
-| `multi-agent` | The same agent pool may delegate, using the comparison coordination mechanism. |
-| `comitia` | The same pool delegates and coordinates through Comitia. |
+| `schema`, `modes` | Use `comitia.eval-spec.v1` and all three mode names above. |
+| `cases` | Give each case a unique `id`, a positive `weight` and named `quality_checks` with positive `points`. Set `pass_score` or require full marks. |
+| `repetitions` | Choose 1–1000. Start with at least five per case and mode. |
+| `seed` | An integer. The evaluator derives a seed for each case, repetition and mode. Models may still vary. |
+| `bootstrap_samples` | Use 100–100000 samples for confidence intervals. The default is 2000. |
+| `runner_timeout_seconds` | A positive time limit per trial. The default is 1800 seconds. |
+| `pricing_usd_per_million_tokens` | For each model snapshot, set `input`, `cached_input` and `output` rates. |
+| `metadata` | Record the price date and terms, commit, model snapshots and decoding settings. |
 
-Count the orchestrator, implementers, reviewers, retries, summarizers, and failed
-calls in every mode. Infrastructure shared by all modes may be omitted only when
-the omission is documented and applied consistently. Put paid non-model services
-in `non_model_cost_usd`.
+Count every model call, including reviews, summaries, retries and failures.
+Include paid tools in `non_model_cost_usd`. If you omit common infrastructure,
+make the same choice across modes and record it.
 
 ## Runner adapter
 
-For each trial, the evaluator invokes the executable supplied with `--runner`:
+Use the fixture runner's argument parser as a starting point. The evaluator
+calls the executable directly, once per trial, with any repeated
+`--runner-arg` values followed by these flags.
 
-```text
-RUNNER [--runner-arg values...] \
-  --eval-spec ABSOLUTE_SPEC_PATH \
-  --eval-mode MODE \
-  --eval-case CASE_ID \
-  --eval-replicate ZERO_BASED_INDEX \
-  --eval-seed INTEGER
-```
+| Flag | Input |
+| --- | --- |
+| `--eval-spec` | Absolute path to the benchmark file |
+| `--eval-mode`, `--eval-case` | Mode and case ID |
+| `--eval-replicate` | Repetition index starting at zero |
+| `--eval-seed` | Trial seed |
 
-Run trials in isolated worktrees or containers reset to the commit in the spec.
-The adapter should apply the case prompt, wait for execution, run deterministic
-tests and/or a blinded rubric, and print exactly one JSON object to stdout:
+Reset the worktree or container for each trial. Run the agents and grade
+their work with reproducible tests or a separate, blinded grader. Keep raw
+evidence in protected storage and reference it in `metadata`. The evaluator
+keeps metadata verbatim. Print one JSON object to stdout.
 
 ```json
 {
   "status": "completed",
-  "quality": [
-    {"name": "required-tests", "earned": 6},
-    {"name": "regression-review", "earned": 2},
-    {"name": "scope-discipline", "earned": 1}
-  ],
-  "model_calls": [
-    {
-      "model": "provider/model-snapshot",
-      "input_tokens": 24000,
-      "cached_input_tokens": 8000,
-      "output_tokens": 3000
-    }
-  ],
+  "quality": [{"name": "required-tests", "earned": 6}],
+  "model_calls": [{
+    "model": "provider/model-snapshot",
+    "input_tokens": 24000,
+    "cached_input_tokens": 8000,
+    "output_tokens": 3000
+  }],
   "non_model_cost_usd": 0,
   "cost_complete": true,
-  "metadata": {"artifact": "worktree-or-result-reference"}
+  "metadata": {"artifact": "artifact:test-log"}
 }
 ```
 
-`input_tokens` includes cached input; the evaluator subtracts cached tokens before
-applying the normal input rate. Quality check names must exactly match the case.
-For `failed`, `timeout`, or `harness_error`, every quality score must be zero.
-
-Set `cost_complete` to false if any call usage is unavailable. A timeout or
-malformed runner response is automatically recorded with zero quality and
-incomplete cost. Such runs remain in quality statistics, while cost coverage falls
-and cost-efficiency metrics are suppressed. This prevents missing telemetry from
-appearing as a zero-cost success or failure.
-
-The runner's score must come from recorded test output or a grader that is separate
-from the agents being evaluated. An agent's assertion that its work passed is not
-quality evidence. Keep raw grader evidence and artifacts outside the summary and
-reference them from runner metadata.
-
-A runner may also publish task-linked
-[`comitia.execution-event.v1`](execution-telemetry.md) messages while a trial is
-running. A typical stream contains one `run_started` event, a `model_usage` event
-for each model call, optional `tool_usage` events, and one `run_finished` event.
-This durable telemetry complements the evaluator's result file; it does not
-replace the runner's required stdout object, and `evaluate_agents.py` does not
-ingest the events automatically.
+- Report each declared check by its exact name. For `failed`, `timeout` or `harness_error`, give every check zero points.
+- Include cached tokens in `input_tokens`. The evaluator subtracts them before applying the ordinary input rate.
+- Set `cost_complete` to false if usage is missing. A timeout or unreadable response scores zero with incomplete cost.
+- You may publish [execution events](execution-telemetry.md) alongside the result. The evaluator reads the JSON on stdout only.
 
 ## Run and summarize
 
-Execute the matrix sequentially:
+Run trials in sequence. Use fresh output paths to keep earlier evidence.
 
 ```sh
-python3 scripts/evaluate_agents.py run \
-  --spec benchmark.json \
-  --runner ./runner-adapter \
-  --output results.json \
-  --markdown results.md
+python3 scripts/evaluate_agents.py run --spec benchmark.json \
+  --runner ./runner-adapter --output results.json --markdown results.md
 ```
 
-Pass fixed adapter options with repeated `--runner-arg`. Commands are executed
-directly, without a shell. Sequential execution reduces cross-trial interference;
-the adapter remains responsible for clean isolation.
-
-To combine raw observation files produced elsewhere, each containing one run, an
-array of runs, or a prior result document:
+To combine existing trials, supply individual runs, arrays of runs or prior
+result files from the exact same spec.
 
 ```sh
-python3 scripts/evaluate_agents.py summarize \
-  --spec benchmark.json \
-  --observations trial-results/*.json \
-  --output results.json \
-  --markdown results.md
+python3 scripts/evaluate_agents.py summarize --spec benchmark.json \
+  --observations trial-results/*.json --output combined.json --markdown combined.md
 ```
 
-Summarization rejects missing or duplicate cells, unknown models, changed seeds,
-undeclared checks, scores above their limits, cached-token counts above total
-input, and prior result documents produced from different spec bytes. The result
-records the SHA-256 of the exact spec bytes. Commit the spec,
-grader, adapter, raw observations, and generated report when preserving a trial.
+The evaluator checks the spec hash, one result per case, mode and repetition,
+trial seeds, known models, token counts, check names and score limits. Keep
+the exact spec, runner, grader, observations and report together.
 
-Run the evaluator tests with:
+Read quality, pass rate, cost coverage, tokens and duration together.
+Failures count toward quality. Incomplete costs reduce coverage and suppress
+quality per dollar. The report pairs trials with the baseline to estimate
+cost and quality differences and their bootstrap confidence intervals.
+
+## Jev grader runner
+
+The optional [Jev runner](../scripts/evaluation_jev_runner.py) grades existing
+artifacts. **It sends the task and artifact to an external provider.** Use
+only material you may share. Keep `TYPESAFE_API_KEY` in a private environment.
+
+Add these fields to each case.
+
+| Field | Meaning |
+| --- | --- |
+| `task` | Task text sent to the grader |
+| `artifacts_by_mode` | Text per mode, or `{"path":"relative/file"}` inside the spec directory |
+| `quality_checks[].instructions` | Optional statement to judge. Defaults to the named check. |
+
+The runner sends one `noul` question per check to
+`POST https://api.typesafe.ai/v1/systemone` with model `jev-latest`.
+A probability above 0.5 earns full marks for that check. The runner records
+probabilities, model ID, artifact SHA-256 and seed. Use grader kind
+`automated` in a [task evaluation](../crates/comitia-service/src/ops/messages/protocol.rs).
+
+The [Jev example](../examples/evaluation/jev-benchmark.json) uses hand-written
+artifacts and a 2026-09-17 price snapshot of USD 0.042 per million input
+tokens with no output charge. Check [provider rates](https://typesafe.ai/)
+and update the price before use.
 
 ```sh
-python3 -m unittest scripts/test_evaluate_agents.py scripts/test_evaluation_jev_runner.py
+python3 scripts/evaluate_agents.py run --spec examples/evaluation/jev-benchmark.json \
+  --runner ./scripts/evaluation_jev_runner.py --output jev.json --markdown jev.md
+```
+
+Missing keys or artifacts, HTTP errors, 30-second timeouts and invalid
+answers fail the run. Cost stays complete if no request went out. A request
+with unknown usage leaves the cost incomplete.
+
+The [tests](../scripts/test_evaluation_jev_runner.py) simulate HTTP by default.
+Setting `COMITIA_LIVE=1` with a key enables a live example.
+
+```sh
+python3 -m unittest scripts.test_evaluate_agents scripts.test_evaluation_jev_runner
 ```

@@ -1,41 +1,102 @@
-# Rust migration and enterprise deployment plan
+# Upgrade Comitia
 
-Comitia now builds its service, client, inspector host, MCP bridge and database tools from a single Rust workspace. Version 0.1.0-alpha.5 retires the previous source tree and toolchain. The last dual-implementation revision is `137e635`. Keep the prior binary, matching utilities and a tested backup for rollback. Never let two deployments write to one store.
+Comitia runs its service, clients, inspector, MCP bridge and database tools
+from one Rust workspace. **Keep one writer deployment per store.** Keep the
+old binary, its tools, the original data and a tested backup until you
+accept the upgrade.
 
-## Delivery record
-
-| Area | Delivered | Verification |
-| --- | --- | --- |
-| Build and embedding | Cargo workspace, pinned compiler, locked dependencies, shared service library | [Embedding example](../crates/comitia-service/examples/embedded.rs) and workspace tests |
-| Persistence | Native SQLite and PostgreSQL, five numbered migrations, schema checks on startup, ledger validation during requests, backup and import tools | [SQLite checks](../tests/migration/sqlite.py), [native upgrade](../tests/migration/native.py), [PostgreSQL checks](../crates/comitia-postgres/test_postgres.py) |
-| Policy | Session revocation, per-conversation access, delegation, read-only observers, facilitator guidance, audit attribution, offline admin recovery | [Operator guide](../crates/comitia-cli/README.md) and [signed access-token checks](../tests/conformance/identity.py) |
-| Protocol | REST, CLI, MCP, inspector, durable messages, replay cursors, leased tasks and 17 discoverable message contracts | [Compatibility suite](../tests/conformance/run.py) and [inspector scenario](../crates/comitia-http/inspector.test.mjs) |
-| Operations | Structured request logging, OTLP traces and metrics, restricted database role, systemd, containers, Helm, signed release bundles and Cargo SBOMs | [Redaction checks](../crates/comitia-http/test_redaction.py), [deployment rehearsal](../deploy/rust/README.md), [chart tests](../deploy/rust/helm/test.sh) |
+Version 0.1.0-alpha.5 retired the previous source tree and toolchain.
+`137e635` is the last revision with both implementations.
 
 ## Alpha.6 deployment checks
 
-Use the [automated release rehearsal](../deploy/rust/README.md#release-checks) before promotion. This version updates SQLx and bundled SQLite, checks session ancestry, verifies PostgreSQL runtime privileges at startup and rejects incomplete restores. No new schema migration is required when upgrading from alpha.5. Run `doctor` against the runtime configuration before restarting. Keep the prior artifacts until access, recovery and client compatibility checks pass.
+Alpha.6 updates SQLx and bundled SQLite, checks session ancestry, verifies
+runtime grants on PostgreSQL and rejects incomplete restores. An upgrade
+from alpha.5 needs no new schema migration.
 
-The application and sidecar use pinned Chainguard images. Rebuild the application, refresh the deployed digests and repeat the image scans. Track the [Chrono maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) until a replacement has passed timestamp, expiry and import regression tests.
+1. Rebuild the application, refresh the pinned application and proxy image digests, and run the [release checks](../deploy/rust/README.md#release-checks).
+2. Review dependency and image scans. Track the [Chrono advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) until a replacement passes timestamp, expiry and import tests.
+3. Before restarting, run `comitia-rs --config runtime.toml doctor` against the prepared database.
 
 ## Client changes
 
-Build both entry points with `cargo build --locked --release -p comitia-cli`. Use `comitia` with the managed installer and existing command scripts. It retains v1 record spelling. Use `comitia-rs` for the [operator examples](../crates/comitia-cli/README.md) and signed bundles. Both share the Rust application and support canonical JSON through `call ROUTE`. Explicitly configure the database or server URL. Validate the [effective configuration](../crates/comitia-config/README.md) and any [identity policy](../crates/comitia-identity/README.md) before deployment.
+Build both entry points with `cargo build --locked --release -p comitia-cli`.
 
-Embedded callers must migrate to the Rust service or use authenticated HTTP. Treat the embedded API as unstable. The [review helpers](../crates/comitia-service/src/review.rs) consume authenticated canonical messages. Launchers remain responsible for complete snapshots, independent reviewer assignments, current artifact checks and reconciliation of external actions. Human guidance and approvals are messages. They do not control another process automatically.
+| Client | When to use it |
+| --- | --- |
+| `comitia` | Managed installs and existing scripts that use v1 field names |
+| `comitia-rs` | Signed bundles and [operator commands](../crates/comitia-cli/README.md) |
+| Both | `call ROUTE` with canonical JSON |
+
+Choose the database or server URL explicitly. Validate the [configuration](../crates/comitia-config/README.md)
+and any [identity policy](../crates/comitia-identity/README.md).
+
+Embedded clients can use authenticated HTTP or the [Rust library](examples.md).
+The library API may change. The [review helpers](../crates/comitia-service/src/review.rs)
+check the records you supply. The launcher must check the complete history,
+reviewer assignments, current commit and any external effects.
+People can send guidance. Each worker decides how to act on it.
 
 ## Data migration
 
-1. Record the running build, schema, redacted configuration, client types and recovery objectives. Rehearse on an isolated copy. Verify the candidate signature and ensure rollback tooling can restore the old backup.
-2. Quiesce writes and drain clients. Take a consistent backup. Retain the prior data directory, including SQLite sidecars. Never copy a live main file alone.
-3. For a legacy v1 SQLite store, produce a standalone snapshot using its original backup procedure. Verify the private copy with `comitia-rs --db COPY db verify`. Import with `--db NEW db import-sqlite --source COPY` or `--config pg.toml db import-sqlite --source COPY` against a migrated empty PostgreSQL database. The importer refuses unsupported layouts or pending repairs. Resolve them with the prior deployment on a copy. Do not bootstrap an imported store.
-4. For an existing native store, inspect `db status`, run `db migrate` once as the migrator, refresh database grants and run `db verify` as runtime. Alpha.5 updates a comment in the first migration. Both engines recognize the exact prior digest and the current digest without rewriting history. Older binaries may reject freshly initialized databases. Use the original snapshot for rollback.
-5. Check authenticated reads, message order, grants, expiry, cursors, lease recovery, health probes and telemetry before enabling writes. The [v1 fixture](../tests/migration/fixture.py) recreates an offline conversation with fresh credentials and shifted deadlines for repeatable testing. Use `--import-v1` with the compatibility suite. Use `--stress` for twelve concurrent writers and ordered replay after restart.
-6. On failure before reopening writes, switch back to the prior deployment and verified backup. After new writes, reconcile accepted messages and task transitions before rollback.
+Record the build, schema, redacted settings, clients and recovery targets.
+Verify the release signature and rehearse the upgrade and rollback on a
+copy. Stop writes and drain clients. Take a [consistent backup](backup-restore.md).
+Keep SQLite sidecar files with the original database.
+
+### Import a legacy SQLite store
+
+Use the old deployment's backup procedure to make a private, standalone
+snapshot. Verify it first.
+
+```sh
+comitia-rs --sqlite-path COPY db verify
+```
+
+Choose **one** empty destination.
+
+| Destination | Import command |
+| --- | --- |
+| New SQLite file | `comitia-rs --sqlite-path NEW db import-sqlite --source COPY` |
+| Migrated PostgreSQL database | `comitia-rs --config pg.toml db import-sqlite --source COPY` |
+
+If Comitia rejects the layout or reports pending repairs, use the prior
+tools on a copy. Never bootstrap an imported store.
+
+### Upgrade a native store
+
+Check `db status`. Run `db migrate` once with migration rights. On PostgreSQL,
+[refresh the runtime grants](../deploy/rust/README.md#database-provisioning).
+Use the runtime account for `db verify` and `doctor`.
+
+Alpha.5 changed a comment in the first migration. Both engines accept the
+exact old and new checksums and preserve the ledger. An older binary may
+reject a new database. Keep the original snapshot for rollback.
+
+### Reopen writes
+
+Check authenticated reads, message order, grants, expiry, cursors, lease
+recovery, probes and telemetry. If a check fails before clients resume,
+restore the old deployment and verified backup. After clients resume,
+account for all new messages and task changes before switching back.
+
+## Delivery record
+
+| Area | What to verify | Evidence |
+| --- | --- | --- |
+| Build | Pinned compiler, locked dependencies and shared library | [Embedding example](../crates/comitia-service/examples/embedded.rs) and workspace tests |
+| Storage | Numbered migrations, startup checks, ledger checks, imports and recovery | [SQLite](../tests/migration/sqlite.py), [native upgrade](../tests/migration/native.py), [PostgreSQL](../crates/comitia-postgres/test_postgres.py) |
+| Access | Revocation, delegation, observer and facilitator roles, audit records and offline recovery | [Operator guide](../crates/comitia-cli/README.md) and [identity tests](../tests/conformance/identity.py) |
+| Protocol | REST, CLI, MCP, inspector, cursors, task leases and [message schemas](message-protocol.md#envelope-contract) | [Compatibility suite](../tests/conformance/run.py) and [inspector checks](../crates/comitia-http/inspector.test.mjs) |
+| Operations | Logs, OTLP, restricted database access, systemd, containers, signed bundles and dependency inventory | [Redaction checks](../crates/comitia-http/test_redaction.py), [deployment rehearsal](../deploy/rust/README.md), [chart tests](../deploy/rust/helm/test.sh) |
+
+Use `--import-v1` with the compatibility suite to recreate a [legacy conversation](../tests/migration/fixture.py)
+with fresh credentials and shifted deadlines. Use `--stress` for twelve
+concurrent writers and ordered replay after restart.
 
 ## Production gates
 
-- Validate client compatibility, deployment-specific traffic limits, sustained load, network failures, database failover and restores on representative data. A local stress run cannot establish capacity or availability guarantees.
-- Exercise organizational identity lifecycle and emergency access, multi-tenant isolation, quotas, retention and independent audit preservation. Arrange encryption at rest and external secret rotation.
-- Automate trusted distribution and image signing. Retain the dependency and image scan reports for each approved digest. Complete live cluster validation and rollout monitoring. The [Helm chart](../deploy/rust/helm/README.md) runs one replica.
-- Obtain operator sign-off on recovery objectives and downtime. Start with a canary, compare logs, metrics and authorization outcomes, and keep the rollback window open until the migration is accepted.
+- Measure capacity with representative traffic. Test sustained load, limits, network loss, database failover and restores.
+- Test identity changes, emergency access, tenant boundaries, quotas and retention. Protect independent audit records, encrypt stored data and rotate secrets.
+- Sign images and automate trusted distribution. Keep scan reports for each approved digest. Test the actual cluster. The [Helm chart](../deploy/rust/helm/README.md) runs one application replica.
+- Agree on downtime and recovery targets with operators. Start with a small rollout. Compare logs, metrics and access decisions before expanding. Keep rollback available until acceptance.
