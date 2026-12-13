@@ -1,0 +1,21 @@
+[package]
+name = "comitia-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+comitia-storage = { path = "../comitia-storage" }
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+subtle = "2"
+chrono.workspace = true
+tokio.workspace = true
+url = "2"
+
+[dev-dependencies]
+comitia-config = { path = "../comitia-config" }
+tempfile.workspace = true

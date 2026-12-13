@@ -7,6 +7,9 @@ publish.workspace = true
 [dependencies]
 serde_json.workspace = true
 clap.workspace = true
+comitia-service = { path = "../comitia-service" }
+comitia-storage = { path = "../comitia-storage" }
+comitia-http = { path = "../comitia-http" }
 comitia-config = { path = "../comitia-config" }
 comitia-postgres = { path = "../comitia-postgres" }
 comitia-sqlite = { path = "../comitia-sqlite" }

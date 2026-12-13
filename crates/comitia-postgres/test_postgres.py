@@ -1,8 +1,10 @@
-"""Run from the repository root with Python 3, Cargo, OpenSSL and Docker.
+"""Run from the repository root with Python 3, Cargo, OpenSSL and Docker or PostgreSQL binaries.
 
-All database mutations target a disposable PostgreSQL container on loopback.
+All database mutations target a disposable PostgreSQL cluster on loopback.
 """
 import argparse
+from contextlib import contextmanager
+import socket
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -37,13 +39,17 @@ def enable_tls(container, directory, sql):
     (directory / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
     openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.crt",
             "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.crt", "-extfile", "extensions")
-    for filename in ["server.crt", "server.key"]:
-        docker("cp", directory / filename, f"{container}:/tmp/{filename}")
-    docker("exec", container, "chown", "postgres", "/tmp/server.key")
-    docker("exec", container, "chmod", "600", "/tmp/server.key")
-    sql("""
-        ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt';
-        ALTER SYSTEM SET ssl_key_file = '/tmp/server.key';
+    if container:
+        for filename in ["server.crt", "server.key"]:
+            docker("cp", directory / filename, f"{container}:/tmp/{filename}")
+        docker("exec", container, "chown", "postgres", "/tmp/server.key")
+        docker("exec", container, "chmod", "600", "/tmp/server.key")
+        cert = "/tmp"
+    else:
+        cert = str(directory).replace("'", "''")
+    sql(f"""
+        ALTER SYSTEM SET ssl_cert_file = '{cert}/server.crt';
+        ALTER SYSTEM SET ssl_key_file = '{cert}/server.key';
         ALTER SYSTEM SET ssl = on;
         SELECT pg_reload_conf();
     """)
@@ -54,21 +60,56 @@ def enable_tls(container, directory, sql):
     raise RuntimeError("failed to enable test database TLS")
 
 
-def exercise(container, directory, binary, previous):
-    def sql(statement):
-        return docker("exec", "-i", container, "psql", "-qAt", "-U", "postgres",
-                      "-v", "ON_ERROR_STOP=1", stdin=statement)
+@contextmanager
+def cluster(directory, bindir):
+    if bindir:
+        # Keep the trust-authenticated admin socket inside TemporaryDirectory.
+        # TCP always requires a password, even before TLS tests run.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        data = directory / "data"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        def run(name, *args, stdin=None):
+            return subprocess.run([bindir / name, *args], input=stdin, env=env, text=True,
+                                  capture_output=True, check=True, timeout=90).stdout.strip()
 
-    for _ in range(60):
+        run("initdb", "-D", data, "-U", "postgres", "--no-locale", "-E", "UTF8",
+            "--auth-host=scram-sha-256", "--auth-local=trust")
+        run("pg_ctl", "-D", data, "-l", directory / "log", "-o",
+            f"-p {port} -h 127.0.0.1 -k '{directory}' -c jit=off", "-w", "start")
         try:
-            docker("exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
-            break
-        except subprocess.CalledProcessError:
-            time.sleep(0.5)
-    else:
-        raise RuntimeError("PostgreSQL container did not become ready")
+            def sql(statement):
+                return run("psql", "-XqAt", "-h", directory, "-p", str(port),
+                           "-U", "postgres", "-v", "ON_ERROR_STOP=1", stdin=statement)
+            yield None, port, sql
+        finally:
+            run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+        return
 
-    port = int(docker("port", container, "5432/tcp").split(":")[-1])
+    env = directory / "init"
+    env.write_text("POSTGRES_PASSWORD=" + secrets.token_hex(32))
+    container = docker("run", "-d", "--rm", "--env-file", env, "-p", "127.0.0.1::5432", IMAGE)
+    try:
+        for _ in range(60):
+            try:
+                docker("exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("PostgreSQL container did not become ready")
+        port = int(docker("port", container, "5432/tcp").split(":")[-1])
+
+        def sql(statement):
+            return docker("exec", "-i", container, "psql", "-qAt", "-U", "postgres",
+                          "-v", "ON_ERROR_STOP=1", stdin=statement)
+        yield container, port, sql
+    finally:
+        docker("rm", "-f", container)
+
+
+def exercise(directory, binary, previous, go, container, port, sql):
     passwords = {role: secrets.token_hex(32) for role in ("migrator", "reader")}
     for role, password in passwords.items():
         sql(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
@@ -136,8 +177,8 @@ def exercise(container, directory, binary, previous):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(command, ["migrate", "migrate"]))
     assert results[0] == results[1] == command("migrate")
-    assert results[0]["version"] == 2 and results[0]["pending"] == 0
-    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "2"
+    assert results[0]["version"] == 4 and results[0]["pending"] == 0
+    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "4"
     assert sql("SELECT to_regclass('public._sqlx_migrations') IS NULL") == "t"
 
     # Exercise an upgrade with existing grants. Use the actual predecessor
@@ -147,11 +188,13 @@ def exercise(container, directory, binary, previous):
         assert command("migrate", cli=[previous])["version"] == 1
     else:
         sql("""
+            DROP TABLE comitia.context_parents, comitia.audit_events, comitia.refs, comitia.instance_presence,
+                       comitia.messages, comitia.acks, comitia.task_mutation_receipts, comitia.tasks;
             DROP TABLE comitia.context_archives, comitia.context_creators;
-            DELETE FROM comitia._sqlx_migrations WHERE version=2;
+            DELETE FROM comitia._sqlx_migrations WHERE version>1;
         """)
     assert command("status") == {
-        "backend": "postgres", "version": 1, "pending": 1, "status": "pending"
+        "backend": "postgres", "version": 1, "pending": 3, "status": "pending"
     }
     command("verify", fail=True)
 
@@ -187,6 +230,25 @@ def exercise(container, directory, binary, previous):
     assert command("verify", "reader") == command("status", "reader") == results[0]
     command("migrate", "reader", fail=True)
 
+    # Exercise the actual service with a separate non-DDL role. The runtime
+    # cannot change migration history or rewrite successful audit records.
+    sql("""
+        TRUNCATE comitia.principals, comitia.workspaces CASCADE;
+        ALTER ROLE reader SET default_transaction_read_only = off;
+        GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA comitia TO reader;
+        REVOKE INSERT, UPDATE, DELETE ON comitia._sqlx_migrations FROM reader;
+        REVOKE UPDATE, DELETE ON comitia.audit_events FROM reader;
+    """)
+    subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
+                    "--postgres-url-file", secret], check=True, timeout=120)
+    assert int(sql("SELECT count(*) FROM comitia.audit_events")) > 5
+
+    if go:
+        sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
+        subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
+                        "--postgres-url-file", secret, "--upgrade-from", go],
+                       check=True, timeout=120)
+
     def rejected():
         for action in ("status", "verify", "migrate"):
             command(action, fail=True)
@@ -212,20 +274,16 @@ def exercise(container, directory, binary, previous):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, help="trusted comitia-rs alpha.1 binary")
+    parser.add_argument("--pg-bin", type=Path, help="directory with initdb, pg_ctl and psql")
+    parser.add_argument("--go", type=Path, help="Go binary for cross-engine import and resume")
     args = parser.parse_args()
     subprocess.run(["cargo", "build", "--locked", "-p", "comitia-cli"], check=True)
     metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"])
     binary = Path(json.loads(metadata)["target_directory"]) / "debug" / "comitia-rs"
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
-        env = directory / "init"
-        env.write_text("POSTGRES_PASSWORD=" + secrets.token_hex(32))
-        container = docker("run", "-d", "--rm", "--env-file", env,
-                           "-p", "127.0.0.1::5432", IMAGE)
-        try:
-            exercise(container, directory, binary, args.previous)
-        finally:
-            docker("rm", "-f", container)
+        with cluster(directory, args.pg_bin) as connection:
+            exercise(directory, binary, args.previous, args.go, *connection)
     print("PostgreSQL migration checks passed")
 
 

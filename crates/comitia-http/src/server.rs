@@ -1,0 +1,215 @@
+use crate::{valid_token, wire};
+use axum::{
+    Json, Router,
+    body::to_bytes,
+    extract::{Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use comitia_service::{Error, Service};
+use comitia_telemetry::Telemetry;
+use serde_json::json;
+use std::{future::IntoFuture, net::SocketAddr, time::Duration};
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+
+pub async fn serve(service: Service, listen: SocketAddr) -> Result<(), &'static str> {
+    if !listen.ip().is_loopback() {
+        return Err("serve requires a loopback address");
+    }
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|_| "cannot bind loopback listener")?;
+    let bound = listener
+        .local_addr()
+        .map_err(|_| "cannot determine listen address")?;
+    let telemetry = Telemetry::from_env().await?;
+    let app = Router::new()
+        .fallback(handle)
+        .with_state((service, telemetry.clone()));
+    let (shutdown, rx) = oneshot::channel::<()>();
+    let server = axum::serve(crate::listener::Bounded::new(listener), app)
+        .with_graceful_shutdown(async {
+            let _ = rx.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|_| "cannot install shutdown handler")?;
+    #[cfg(unix)]
+    let stop = async {
+        tokio::select! {
+            _ = term.recv()=>{},
+            _ = tokio::signal::ctrl_c()=>{},
+        }
+    };
+    #[cfg(not(unix))]
+    let stop = tokio::signal::ctrl_c();
+    eprintln!("listen=\"{bound}\"");
+    let result = tokio::select! {
+        result=&mut server=>result.map_err(|_|"HTTP server failed"),
+        _=stop=>{
+            let _=shutdown.send(());
+            timeout(Duration::from_secs(10),server).await
+                .map_err(|_|"HTTP drain deadline exceeded")
+                .and_then(|result|result.map_err(|_|"HTTP server failed"))
+        }
+    };
+    telemetry.shutdown().await;
+    result
+}
+
+fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, credential) = one(headers, "authorization")?.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && valid_token(credential)).then_some(credential)
+}
+
+fn json_type(value: &str) -> bool {
+    let mut fields = value.split(';');
+    fields
+        .next()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+        && fields.all(|pair| {
+            pair.split_once('=').is_some_and(|(key, value)| {
+                let key = key.trim();
+                let value = value.trim();
+                !key.is_empty()
+                    && !value.is_empty()
+                    && (!key.eq_ignore_ascii_case("charset")
+                        || value.eq_ignore_ascii_case("utf-8")
+                        || value.eq_ignore_ascii_case("\"utf-8\""))
+            })
+        })
+}
+
+pub(crate) fn classification(error: Error) -> (StatusCode, &'static str) {
+    match error {
+        Error::Invalid => (StatusCode::BAD_REQUEST, "invalid"),
+        Error::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+        Error::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+        Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        Error::Conflict => (StatusCode::CONFLICT, "conflict"),
+        Error::StaleClaim => (StatusCode::CONFLICT, "stale_claim"),
+        Error::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+    }
+}
+
+fn failure(id: &str, (status, code): (StatusCode, &str)) -> Response {
+    let mut response = (
+        status,
+        Json(json!({"code":code,"message":code.replace('_'," "),"request_id":id})),
+    )
+        .into_response();
+    if status == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            "Bearer realm=\"comitia\"".parse().unwrap(),
+        );
+    }
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        response
+            .headers_mut()
+            .insert(header::ALLOW, "POST".parse().unwrap());
+    }
+    response
+}
+
+async fn process(
+    service: &Service,
+    route: &str,
+    req: Request,
+    id: &str,
+) -> Result<Response, Error> {
+    if req.uri().query().is_some() {
+        return Err(Error::Invalid);
+    }
+    if req.method() == Method::GET && (route == "healthz" || route == "readyz") {
+        if route == "readyz"
+            && !timeout(Duration::from_secs(2), service.ready())
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(failure(
+                id,
+                (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            ));
+        }
+        return Ok(Json(json!({"ok":true})).into_response());
+    }
+    if req.method() != Method::POST {
+        return Ok(failure(
+            id,
+            (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+        ));
+    }
+    let (parts, body) = req.into_parts();
+    let raw = token(&parts.headers).ok_or(Error::Unauthenticated)?;
+    if !one(&parts.headers, "content-type").is_some_and(json_type)
+        || parts.headers.contains_key(header::CONTENT_ENCODING)
+    {
+        return Err(Error::Invalid);
+    }
+    if matches!(route, "unknown" | "readyz" | "healthz") {
+        return Err(Error::NotFound);
+    }
+    let canonical = one(&parts.headers, wire::WIRE) == Some(wire::CANONICAL);
+    let bytes = timeout(Duration::from_secs(10), to_bytes(body, wire::MAX_BODY))
+        .await
+        .map_err(|_| Error::Invalid)?
+        .map_err(|_| Error::Invalid)?;
+    let input = wire::request(route, wire::decode(&bytes)?)?;
+    let out = match timeout(Duration::from_secs(65), service.call(raw, route, input)).await {
+        Ok(value) => value?,
+        Err(_) => {
+            return Ok(failure(
+                id,
+                (StatusCode::SERVICE_UNAVAILABLE, "deadline_exceeded"),
+            ));
+        }
+    };
+    if canonical {
+        Ok(([(wire::WIRE, wire::CANONICAL)], Json(out)).into_response())
+    } else {
+        Ok(Json(wire::translate(route, out, false)?).into_response())
+    }
+}
+
+pub(super) async fn handle(
+    State((service, telemetry)): State<(Service, Telemetry)>,
+    req: Request,
+) -> Response {
+    let route = match req.uri().path() {
+        "/healthz" => "healthz",
+        "/readyz" => "readyz",
+        raw => raw
+            .strip_prefix("/v1/")
+            .and_then(wire::route)
+            .unwrap_or("unknown"),
+    };
+    let method = match *req.method() {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        _ => "other",
+    };
+    let request = telemetry.start(route, method, rand::random());
+    let id = &request.id;
+    let mut response = process(&service, route, req, id)
+        .await
+        .unwrap_or_else(|e| failure(id, classification(e)));
+    let headers = response.headers_mut();
+    headers.insert("x-request-id", id.parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    // One exchange per socket keeps the absolute connection deadline from
+    // interrupting a second long poll after an earlier request.
+    headers.insert(header::CONNECTION, "close".parse().unwrap());
+    request.finish(response.status().as_u16());
+    response
+}

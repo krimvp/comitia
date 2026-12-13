@@ -1,5 +1,6 @@
-//! Offline inspection of standalone snapshots produced by the Go SQLite store.
-//! This crate never creates a database, repairs data or performs migrations.
+//! Offline Go snapshot verification and a separate, version-fenced Rust database.
+mod runtime;
+pub use runtime::{is_native, native_status, open};
 
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -37,6 +38,12 @@ fn check_file(path: &Path) -> Result<(), &'static str> {
 }
 
 pub async fn inspect(path: &Path, verify: bool) -> Result<Value, &'static str> {
+    snapshot(path, verify).await?;
+    Ok(json!({"backend":"sqlite", "schema_version":1, "verified":verify}))
+}
+
+/// Open and verify one immutable Go snapshot. Import reads this same handle.
+pub async fn snapshot(path: &Path, verify: bool) -> Result<SqliteConnection, &'static str> {
     check_file(path)?;
     let opts = SqliteConnectOptions::new()
         .filename(path)
@@ -106,7 +113,7 @@ pub async fn inspect(path: &Path, verify: bool) -> Result<Value, &'static str> {
         }
     }
     check_file(path)?;
-    Ok(json!({"backend":"sqlite", "schema_version":version, "verified":verify}))
+    Ok(db)
 }
 
 #[cfg(test)]
@@ -171,3 +178,6 @@ mod tests {
         }
     }
 }
+
+mod recovery;
+pub use recovery::{backup, restore};

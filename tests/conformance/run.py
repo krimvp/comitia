@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import http.client
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ import tempfile
 import time
 import traceback
 
+from stdio import exchange
+
 
 def check(condition, message):
     if not condition:
@@ -19,12 +22,12 @@ def check(condition, message):
 
 
 @contextmanager
-def serve(binary, home):
+def serve(binary, home, database):
     # Let the OS assign a free port. Read the bound address without forwarding
     # diagnostics or sending credentials to an unrelated process on a fixed port.
     with tempfile.NamedTemporaryFile(dir=home) as log:
         proc = subprocess.Popen(
-            [binary, "--db", "fixture.db", "serve", "--listen", "127.0.0.1:0"],
+            [binary, *database, "serve", "--listen", "127.0.0.1:0"],
             cwd=home, env={"HOME": home}, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=log,
         )
@@ -106,7 +109,10 @@ def check_mcp(server, token, context_id):
                 "context_id": context_id, "body": "denied", "dedupe_key": "denied"}}},
     ]
     stdin = "".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests)
-    output = server.cli(token, "mcp", stdin=stdin)
+    output = exchange(
+        [server.binary, "--server-url", f"http://127.0.0.1:{server.port}", "mcp"],
+        stdin, env={"HOME": server.home, "COMITIA_CREDENTIAL": token}, cwd=server.home,
+    )
     check(token not in output, "credential in MCP response")
     replies = [json.loads(line) for line in output.splitlines()]
     result = {r["id"]: r["result"] for r in replies}
@@ -117,15 +123,55 @@ def check_mcp(server, token, context_id):
     check(result[4]["isError"] is True, "MCP observer write")
 
 
-def scenario(binary, home):
+def upgrade(home, binary, target):
+    """Import a stopped Go fixture and reopen it with the original credentials."""
+    def command(db, *args, fail=False):
+        result = subprocess.run([binary, *db, "db", *args], env={"HOME": home},
+                                cwd=home, capture_output=True, timeout=30)
+        check((result.returncode == 0) != fail, "unexpected migration outcome for " + args[0])
+        return None if fail else json.loads(result.stdout)
+
+    source = Path(home) / "fixture.db"
+    before = hashlib.sha256(source.read_bytes()).digest()
+    files = ("import-sqlite", "--source", source)
+    counts = command(target, *files)["imported"]
+    check(counts["contexts"] == 2 and counts["messages"] >= 4
+          and counts["task_mutation_receipts"] == 1 and counts["acks"] == 1,
+          "imported counts")
+    command(target, *files, fail=True)
+    check(hashlib.sha256(source.read_bytes()).digest() == before, "source was modified")
+    if target[0] == "--db":
+        command(target, "backup", "--output", "snapshot.db")
+        command(target, "backup", "--output", "snapshot.db", fail=True)
+        target = ["--db", "restored.db"]
+        command(target, "restore", "--source", "snapshot.db")
+        command(target, "restore", "--source", "snapshot.db", fail=True)
+    command(target, "verify")
+    return target
+
+
+def normalized(value):
+    # Go stores nanoseconds. Both Rust drivers retain microseconds.
+    if isinstance(value, dict):
+        return {key: (item.split(".")[0] + "." + item.split(".")[1][:6].ljust(6,"0")+"Z"
+                      if key.endswith("_at") and isinstance(item, str) and "." in item else item)
+                for key, item in value.items()}
+    return value
+
+
+def scenario(binary, home, database=("--db", "fixture.db"), previous=None):
+    target = database
+    if previous:
+        database = ["--db", "fixture.db"]
+        binary, previous = previous, binary
     boot = subprocess.run(
-        [binary, "--db", "fixture.db", "bootstrap", "--name", "owner"],
+        [binary, *database, "bootstrap", "--name", "owner"],
         cwd=home, env={"HOME": home, "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)},
         stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
     )
     check(boot.returncode == 0, "bootstrap failed")
     owner = json.loads(boot.stdout)["credential"]["Token"]
-    with serve(binary, home) as server:
+    with serve(binary, home, database) as server:
         post = server.post
         post(None, "contexts/list", error="unauthenticated")
         post("invalid", "contexts/list", error="unauthenticated")
@@ -180,7 +226,12 @@ def scenario(binary, home):
         claim = {"task_id": task["id"], "operation_id": "attempt", "lease_seconds": 300}
         old = post(owner, "tasks/claim", **claim)["claim"]
 
-    with serve(binary, home) as server:
+    if previous:
+        binary = previous
+        database = upgrade(home, binary, target)
+        guidance = normalized(guidance)
+
+    with serve(binary, home, database) as server:
         post = server.post
         cursor = server.cli(human, "cursor", "--context-id", one)
         check(json.loads(cursor)["sequence"] == 1, "durable cursor")
@@ -212,10 +263,16 @@ def scenario(binary, home):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--postgres-url-file", type=Path,
+                        help="private URL file for an empty disposable PostgreSQL test DB")
+    parser.add_argument("--upgrade-from", type=Path, help="populate with Go and resume using Rust")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="comitia-contract-") as home:
-            scenario(args.binary.resolve(strict=True), home)
+            database = (["--postgres-url-file", args.postgres_url_file.resolve(), "--production", "true"]
+                        if args.postgres_url_file else ["--db", "native.db" if args.upgrade_from else "fixture.db"])
+            previous = args.upgrade_from.resolve(strict=True) if args.upgrade_from else None
+            scenario(args.binary.resolve(strict=True), home, database, previous)
     except Exception as exc:
         # Never print a server-supplied value, diagnostic, response or traceback.
         reason = str(exc) if isinstance(exc, AssertionError) else type(exc).__name__

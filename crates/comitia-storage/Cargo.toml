@@ -1,0 +1,15 @@
+[package]
+name = "comitia-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+comitia-postgres = { path = "../comitia-postgres" }
+comitia-sqlite = { path = "../comitia-sqlite" }
+comitia-config = { path = "../comitia-config" }
+sqlx = { workspace = true, features = ["chrono", "sqlite", "postgres"] }
+chrono.workspace = true
+futures-util = "0.3"
+serde_json.workspace = true
+tempfile.workspace = true

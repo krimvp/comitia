@@ -29,7 +29,12 @@ pub struct Overrides {
     #[arg(long, global = true)]
     pub production: Option<bool>,
     /// Inspect a local SQLite database.
-    #[arg(long, global = true, conflicts_with = "postgres_url_file")]
+    #[arg(
+        long,
+        alias = "db",
+        global = true,
+        conflicts_with = "postgres_url_file"
+    )]
     pub sqlite_path: Option<PathBuf>,
     /// File containing the PostgreSQL URL.
     #[arg(long, global = true)]

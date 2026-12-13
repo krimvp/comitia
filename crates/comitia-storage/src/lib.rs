@@ -1,0 +1,225 @@
+//! A request owns one transaction. Reads see a stable snapshot. Writes acquire
+//! the database writer lock before checking credentials or evaluating grants.
+use chrono::{DateTime, SecondsFormat, Utc};
+use comitia_config::{Config, Database};
+use sqlx::{Postgres, Row as _, Sqlite, Transaction, TypeInfo, ValueRef};
+use sqlx::{postgres::PgRow, sqlite::SqliteRow};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Unauthenticated,
+    Forbidden,
+    NotFound,
+    Conflict,
+    StaleClaim,
+    Internal,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+impl From<sqlx::Error> for Error {
+    fn from(e: sqlx::Error) -> Self {
+        if let Some(db) = e.as_database_error() {
+            if db.is_unique_violation() {
+                return Error::Conflict;
+            }
+            if db.is_foreign_key_violation() || db.is_check_violation() {
+                return Error::Invalid;
+            }
+        }
+        Self::Internal
+    }
+}
+
+pub fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).expect("system clock in range")
+}
+pub fn timestamp(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+pub fn parse_time(s: &str) -> Result<DateTime<Utc>> {
+    s.parse().map_err(|_| Error::Internal)
+}
+
+#[derive(Clone)]
+pub enum Store {
+    Local(sqlx::SqlitePool),
+    Remote(sqlx::PgPool),
+}
+enum Tx {
+    Local(Transaction<'static, Sqlite>),
+    Remote(Transaction<'static, Postgres>),
+}
+pub struct Db {
+    inner: Tx,
+    pub now: DateTime<Utc>,
+}
+
+impl Store {
+    pub async fn open(cfg: &Config, create: bool) -> std::result::Result<Self, &'static str> {
+        match &cfg.database {
+            Database::Sqlite { path } => Ok(Self::Local(comitia_sqlite::open(path, create).await?)),
+            Database::Postgres { url_file } => Ok(Self::Remote(
+                comitia_postgres::open(url_file, cfg.production).await?,
+            )),
+        }
+    }
+
+    pub async fn begin(&self, write: bool) -> Result<Db> {
+        let inner = match self {
+            Store::Local(pool) => {
+                let mut tx = pool
+                    .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
+                    .await?;
+                // Establish the snapshot before taking the request timestamp.
+                sqlx::query("SELECT id FROM principals LIMIT 1")
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                Tx::Local(tx)
+            }
+            Store::Remote(pool) => {
+                let mut tx = pool.begin().await?;
+                if !write {
+                    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                        .execute(&mut *tx)
+                        .await?;
+                } else {
+                    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query("SET LOCAL search_path = comitia")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SET LOCAL statement_timeout = '15s'")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SET LOCAL lock_timeout = '8s'")
+                    .execute(&mut *tx)
+                    .await?;
+                // The migrator takes the same lock. Serial admission is deliberate
+                // until per-conversation locking can preserve grant revocation.
+                if write {
+                    sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(4850180524445458689)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query("SELECT id FROM principals LIMIT 1")
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                Tx::Remote(tx)
+            }
+        };
+        Ok(Db { inner, now: now() })
+    }
+}
+
+pub enum Row {
+    Local(SqliteRow),
+    Remote(PgRow),
+}
+impl Row {
+    pub fn optional(&self, i: usize) -> Result<Option<String>> {
+        let text = match self {
+            Row::Local(row) => {
+                let raw = row.try_get_raw(i)?;
+                if raw.is_null() {
+                    return Ok(None);
+                }
+                match raw.type_info().name() {
+                    "INTEGER" | "BOOLEAN" => row.try_get::<i64, _>(i)?.to_string(),
+                    _ => row.try_get(i)?,
+                }
+            }
+            Row::Remote(row) => {
+                let raw = row.try_get_raw(i)?;
+                if raw.is_null() {
+                    return Ok(None);
+                }
+                match raw.type_info().name() {
+                    "BOOL" => i32::from(row.try_get::<bool, _>(i)?).to_string(),
+                    "INT4" => row.try_get::<i32, _>(i)?.to_string(),
+                    "INT8" => row.try_get::<i64, _>(i)?.to_string(),
+                    "TIMESTAMPTZ" => timestamp(row.try_get(i)?),
+                    _ => row.try_get(i)?,
+                }
+            }
+        };
+        Ok(Some(text))
+    }
+    pub fn text(&self, i: usize) -> Result<String> {
+        self.optional(i)?.ok_or(Error::Internal)
+    }
+    pub fn num(&self, i: usize) -> Result<i64> {
+        self.text(i)?.parse().map_err(|_| Error::Internal)
+    }
+}
+
+// Only static SQL uses the ts($N) marker. Bound values never enter the SQL
+// string. PostgreSQL stores typed instants, SQLite stores UTC RFC3339.
+fn statement(sql: &str, pg: bool) -> String {
+    sql.replace("ts($", if pg { "timestamptz($" } else { "($" })
+}
+
+macro_rules! query {
+    ($self:expr, $sql:expr, $args:expr, $method:ident, $map:ident) => {
+        match &mut $self.inner {
+            Tx::Local(tx) => {
+                let sql = statement($sql, false);
+                let mut q = sqlx::query(&sql);
+                for a in $args {
+                    q = q.bind(*a)
+                }
+                let result = q.$method(&mut **tx).await?;
+                $map!(result, Local)
+            }
+            Tx::Remote(tx) => {
+                let sql = statement($sql, true);
+                let mut q = sqlx::query(&sql);
+                for a in $args {
+                    q = q.bind(*a)
+                }
+                let result = q.$method(&mut **tx).await?;
+                $map!(result, Remote)
+            }
+        }
+    };
+}
+macro_rules! changed {
+    ($r:expr,$b:ident) => {
+        Ok($r.rows_affected())
+    };
+}
+macro_rules! many {
+    ($r:expr,$b:ident) => {
+        Ok($r.into_iter().map(Row::$b).collect())
+    };
+}
+macro_rules! single {
+    ($r:expr,$b:ident) => {
+        Ok($r.map(Row::$b))
+    };
+}
+impl Db {
+    pub fn is_postgres(&self) -> bool {
+        matches!(self.inner, Tx::Remote(_))
+    }
+    pub async fn exec(&mut self, sql: &str, params: &[&str]) -> Result<u64> {
+        query!(self, sql, params, execute, changed)
+    }
+    pub async fn rows(&mut self, sql: &str, params: &[&str]) -> Result<Vec<Row>> {
+        query!(self, sql, params, fetch_all, many)
+    }
+    pub async fn one(&mut self, sql: &str, params: &[&str]) -> Result<Option<Row>> {
+        query!(self, sql, params, fetch_optional, single)
+    }
+    pub async fn commit(self) -> Result<()> {
+        match self.inner {
+            Tx::Local(tx) => tx.commit().await?,
+            Tx::Remote(tx) => tx.commit().await?,
+        }
+        Ok(())
+    }
+}
+
+mod import;
+pub use import::import_sqlite;

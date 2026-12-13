@@ -121,8 +121,20 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/comitia-reference" ./cmd/comitia
           python3 tests/migration/sqlite.py --go "$RUNNER_TEMP/comitia-reference" --rust target/debug/comitia-rs
-      - name: Exercise PostgreSQL upgrades on a disposable container
-        run: python3 crates/comitia-postgres/test_postgres.py
+          python3 tests/conformance/run.py --binary target/debug/comitia-rs
+          python3 tests/conformance/run.py --binary target/debug/comitia-rs --upgrade-from "$RUNNER_TEMP/comitia-reference"
+          python3 crates/comitia-http/test_redaction.py --binary target/debug/comitia-rs
+      - name: Exercise a disposable unprivileged PostgreSQL cluster
+        run: |
+          pg="$RUNNER_TEMP/pg"
+          mkdir -p "$pg"
+          (
+            cd "$pg"
+            apt-get download postgresql-16 postgresql-client-16 libpq5
+            for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
+          )
+          export LD_LIBRARY_PATH="$pg/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          python3 crates/comitia-postgres/test_postgres.py --pg-bin "$pg/usr/lib/postgresql/16/bin" --go "$RUNNER_TEMP/comitia-reference"
 
   inspector-browser:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

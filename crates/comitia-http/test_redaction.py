@@ -1,0 +1,120 @@
+"""Run a disposable Rust daemon against an in-process OTLP HTTP collector."""
+
+import argparse
+from contextlib import contextmanager
+import http.client
+import http.server
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+
+
+@contextmanager
+def collector():
+    signals = {}
+
+    class Receiver(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.headers.get("Content-Type") != "application/x-protobuf":
+                self.send_error(400)
+                return
+            signals.setdefault(self.path, []).append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Receiver) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", signals
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def exercise(binary, home):
+    with collector() as (endpoint, signals):
+        env = {"HOME": str(home), "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)}
+        args = [binary, "--db", "fixture.sqlite"]
+        output = subprocess.check_output(
+            [*args, "bootstrap", "--name", "owner"], cwd=home, env=env,
+            timeout=15, stderr=subprocess.DEVNULL,
+        )
+        owner = json.loads(output)["credential"]["Token"]
+        marker = secrets.token_hex(18)
+        log = home / "daemon.log"
+        with log.open("wb") as stream:
+            proc = subprocess.Popen(
+                [*args, "serve", "--listen", "127.0.0.1:0"], cwd=home,
+                env={"HOME": str(home), "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+                     "OTEL_METRICS_EXPORTER": "otlp"},
+                stderr=stream, stdout=subprocess.PIPE,
+            )
+            try:
+                deadline = time.monotonic() + 15
+                while proc.poll() is None and time.monotonic() < deadline:
+                    match = re.search(rb'listen="127\.0\.0\.1:(\d+)"', log.read_bytes())
+                    if match:
+                        break
+                    time.sleep(0.025)
+                else:
+                    raise RuntimeError("Rust listener did not start")
+
+                for route, data, status in [
+                    ("workspaces/create", {"name": marker}, 200),
+                    (marker, {}, 404),
+                ]:
+                    client = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
+                    try:
+                        client.request("POST", "/v1/" + route, json.dumps(data), {
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer " + owner,
+                            "X-Request-ID": marker,
+                            "baggage": "tid=" + marker,
+                        })
+                        response = client.getresponse()
+                        response.read()
+                        if response.status != status:
+                            raise RuntimeError("unexpected HTTP response")
+                    finally:
+                        client.close()
+            finally:
+                proc.terminate()
+                try:
+                    stdout, _ = proc.communicate(timeout=20)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise RuntimeError("daemon failed to drain") from None
+
+    if proc.returncode != 0 or set(signals) != {"/v1/traces", "/v1/metrics"}:
+        raise RuntimeError("expected both signals during daemon shutdown")
+    traces = b"".join(signals["/v1/traces"])
+    metrics = b"".join(signals["/v1/metrics"])
+    for data in [stdout, log.read_bytes(), traces, metrics]:
+        if owner.encode() in data or marker.encode() in data:
+            raise RuntimeError("private request data found in diagnostics")
+    events = [json.loads(line) for line in log.read_bytes().splitlines() if line.startswith(b"{")]
+    if [event["status"] for event in events] != [200, 404]:
+        raise RuntimeError("missing request completion event")
+    for event in events:
+        request_id = event["request_id"].encode()
+        if request_id not in traces or request_id in metrics or not event.get("trace_id"):
+            raise RuntimeError("invalid log, trace and metric correlation")
+    print("Rust daemon log and OTLP redaction checks passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as home:
+        exercise(args.binary.resolve(strict=True), Path(home))

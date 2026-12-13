@@ -1,0 +1,399 @@
+use super::*;
+use crate::{Service, Store, now};
+use comitia_config::{Config, Database};
+use tempfile::TempDir;
+
+struct Fixture {
+    _dir: TempDir,
+    svc: Service,
+    owner: String,
+    cid: String,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(
+            &Config {
+                production: false,
+                database: Database::Sqlite {
+                    path: dir.path().join("test.db"),
+                },
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let svc = Service::new(db);
+        let owner = svc.bootstrap("admin", 3600).await.unwrap()["credential"]["Token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let workspace = svc
+            .call(&owner, "workspaces/create", json!({"name":"workspace"}))
+            .await
+            .unwrap();
+        let context = svc
+            .call(
+                &owner,
+                "contexts/create",
+                json!({"create_context":{
+                    "workspace_id":workspace["workspace"]["id"],"name":"team"
+                }}),
+            )
+            .await
+            .unwrap();
+        let cid = context["context"]["id"].as_str().unwrap().to_owned();
+        Self {
+            _dir: dir,
+            svc,
+            owner,
+            cid,
+        }
+    }
+
+    async fn observer(&self) -> Value {
+        self.svc
+            .call(
+                &self.owner,
+                "contexts/assign",
+                json!({
+                    "name":"observer","ttl_seconds":600,"role":"observer","context_id":self.cid
+                }),
+            )
+            .await
+            .unwrap()
+    }
+    async fn child(&self, parent_readable: bool) -> Value {
+        self.svc
+            .call(
+                &self.owner,
+                "contexts/create-child",
+                json!({"child_context":{
+                    "name":"child","parent_context_id":self.cid,"parent_readable":parent_readable
+                }}),
+            )
+            .await
+            .unwrap()["context"]["id"]
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn inherited_read_never_grants_posting_or_private_access() {
+    let f = Fixture::new().await;
+    let issued = f.observer().await;
+    let observer = issued["token"].as_str().unwrap();
+    let private = f.child(false).await;
+    let shared = f.child(true).await;
+    let children = f
+        .svc
+        .call(observer, "contexts/children", json!({"context_id":f.cid}))
+        .await
+        .unwrap();
+    assert_eq!(children["contexts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        f.svc
+            .call(observer, "contexts/get", json!({"context_id":private}))
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    let access = f
+        .svc
+        .call(observer, "contexts/access", json!({"context_id":shared}))
+        .await
+        .unwrap();
+    assert_eq!(access["grants"], json!([]));
+    assert_eq!(access["can_post"], false);
+    let list = f
+        .svc
+        .call(
+            observer,
+            "participants/list",
+            json!({"context_id":shared,"page":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        list["participant_page"]["participants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.svc
+        .call(
+            &f.owner,
+            "grants/revoke",
+            json!({"grant_id":issued["grant"]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc
+            .call(observer, "contexts/access", json!({"context_id":shared}))
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn one_concurrent_role_assignment_wins_and_archive_blocks_writes() {
+    let f = Fixture::new().await;
+    let observer = f.observer().await;
+    let cid = f.child(false).await;
+    let req = json!({"session_id":observer["grant"]["session_id"],"role":"facilitator","ttl_seconds":300,"context_id":cid});
+    let (a, b) = tokio::join!(
+        f.svc.call(&f.owner, "contexts/assign", req.clone()),
+        f.svc.call(&f.owner, "contexts/assign", req.clone())
+    );
+    let (ok, failed) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert!(ok.unwrap().get("token").is_none());
+    assert_eq!(failed.err(), Some(Error::Conflict));
+    let human = observer["token"].as_str().unwrap();
+    let body = json!({"context_id":cid});
+    let access = f
+        .svc
+        .call(human, "contexts/access", body.clone())
+        .await
+        .unwrap();
+    assert_eq!(access["can_post"], true);
+    f.svc
+        .call(&f.owner, "contexts/archive", body.clone())
+        .await
+        .unwrap();
+    let access = f
+        .svc
+        .call(human, "contexts/access", body.clone())
+        .await
+        .unwrap();
+    assert_eq!(access["can_post"], false);
+    assert_eq!(
+        f.svc.call(&f.owner, "contexts/assign", req).await.err(),
+        Some(Error::Invalid)
+    );
+}
+
+#[tokio::test]
+async fn expired_issuer_or_cyclic_grant_denies_visibility_even_to_admin() {
+    let f = Fixture::new().await;
+    let issued = f.observer().await;
+    let sid = issued["grant"]["session_id"].as_str().unwrap();
+    let mut tx = f.svc.0.begin(true).await.unwrap();
+    let admin = authenticate(&mut tx, &f.owner).await.unwrap();
+    let observer = authenticate(&mut tx, issued["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(has_direct(&mut tx, sid, &f.cid, READ).await.unwrap());
+    let expiry = timestamp(tx.now);
+    tx.exec(
+        "UPDATE sessions SET expires_at=ts($1) WHERE id=$2",
+        &[&expiry, &admin.sid],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        authenticate(&mut tx, &f.owner).await.err(),
+        Some(Error::Unauthenticated)
+    );
+    assert_eq!(
+        require(&mut tx, &observer, &f.cid, READ).await,
+        Err(Error::Forbidden)
+    );
+    tx.exec(
+        "UPDATE sessions SET expires_at=ts($1) WHERE id=$2",
+        &[&timestamp(admin.expires), &admin.sid],
+    )
+    .await
+    .unwrap();
+    tx.exec(
+        "UPDATE grants SET parent_grant_id=id WHERE context_id=$1",
+        &[&f.cid],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        require(&mut tx, &admin, &f.cid, READ).await,
+        Err(Error::Forbidden)
+    );
+    assert_eq!(
+        require(&mut tx, &observer, &f.cid, READ).await,
+        Err(Error::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn delegation_is_atomic_restricted_and_revoked_through_the_chain() {
+    let f = Fixture::new().await;
+    let expiry = timestamp(now() + chrono::TimeDelta::minutes(5));
+    let request = |permissions| {
+        json!({"delegate":{
+            "principal_name":"agent","ttl_seconds":600,
+            "grants":[{"context_id":f.cid,"permissions":permissions,"expires_at":expiry}]
+        }})
+    };
+    assert_eq!(
+        f.svc
+            .call(&f.owner, "sessions/delegate", request(FACILITATOR))
+            .await
+            .err(),
+        Some(Error::Invalid)
+    );
+    let mut tx = f.svc.0.begin(false).await.unwrap();
+    assert_eq!(
+        tx.one("SELECT COUNT(*) FROM principals", &[])
+            .await
+            .unwrap()
+            .unwrap()
+            .num(0)
+            .unwrap(),
+        1
+    );
+    tx.commit().await.unwrap();
+
+    let user = f
+        .svc
+        .call(&f.owner, "sessions/delegate", request(READ | GRANT))
+        .await
+        .unwrap();
+    let user_token = user["credential"]["token"].as_str().unwrap();
+    let delegate = |permissions| {
+        json!({"delegate":{
+            "principal_name":"subagent","ttl_seconds":450,
+            "grants":[{"context_id":f.cid,"permissions":permissions,"expires_at":expiry}]
+        }})
+    };
+    assert_eq!(
+        f.svc
+            .call(user_token, "sessions/delegate", delegate(WRITE))
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    let child = f
+        .svc
+        .call(user_token, "sessions/delegate", delegate(READ))
+        .await
+        .unwrap();
+    let child_token = child["credential"]["token"].as_str().unwrap();
+    let context = json!({"context_id":f.cid});
+    f.svc
+        .call(child_token, "contexts/get", context.clone())
+        .await
+        .unwrap();
+    f.svc
+        .call(
+            &f.owner,
+            "grants/revoke",
+            json!({"grant_id":user["grants"][0]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc
+            .call(child_token, "contexts/get", context.clone())
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    f.svc
+        .call(
+            &f.owner,
+            "sessions/revoke",
+            json!({"session_id":user["credential"]["session"]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc.call(child_token, "contexts/get", context).await.err(),
+        Some(Error::Unauthenticated)
+    );
+}
+
+#[tokio::test]
+async fn separate_grants_cannot_be_combined_for_delegation() {
+    let f = Fixture::new().await;
+    let observer = f.observer().await;
+    let sid = &observer["grant"]["session_id"];
+    let human = observer["token"].as_str().unwrap();
+    let expiry = timestamp(now() + chrono::TimeDelta::minutes(2));
+    let grant = |mask| {
+        json!({"grant":{"session_id":sid,"context_id":f.cid,
+        "permissions":mask,"expires_at":expiry}})
+    };
+    f.svc
+        .call(&f.owner, "grants/create", grant(GRANT))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc.call(human, "grants/create", grant(READ)).await.err(),
+        Some(Error::Forbidden)
+    );
+    assert_eq!(
+        f.svc
+            .call(&f.owner, "grants/create", grant(FACILITATOR))
+            .await
+            .err(),
+        Some(Error::Invalid)
+    );
+    f.svc
+        .call(&f.owner, "grants/create", grant(GRANT | READ))
+        .await
+        .unwrap();
+    let delegated = f
+        .svc
+        .call(human, "grants/create", grant(READ))
+        .await
+        .unwrap();
+    assert!(
+        !delegated["grant"]["parent_grant_id"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn creator_revocation_archives_child_for_independent_observers() {
+    let f = Fixture::new().await;
+    let cid = f.child(false).await;
+    let req = json!({"context_id":cid});
+    let reviewer = f
+        .svc
+        .call(
+            &f.owner,
+            "contexts/assign",
+            json!({
+                "context_id":cid,"name":"reviewer","role":"facilitator","ttl_seconds":300
+            }),
+        )
+        .await
+        .unwrap();
+    let human = reviewer["token"].as_str().unwrap();
+    let owner_access = f
+        .svc
+        .call(&f.owner, "contexts/access", req.clone())
+        .await
+        .unwrap();
+    let grant = &owner_access["grants"][0]["id"];
+    f.svc
+        .call(&f.owner, "grants/revoke", json!({"grant_id":grant}))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc
+            .call(&f.owner, "contexts/get", req.clone())
+            .await
+            .err(),
+        Some(Error::Forbidden)
+    );
+    let child = f
+        .svc
+        .call(human, "contexts/get", req.clone())
+        .await
+        .unwrap();
+    assert_eq!(child["context"]["archived"], true);
+    let access = f.svc.call(human, "contexts/access", req).await.unwrap();
+    assert_eq!(access["can_post"], false);
+}

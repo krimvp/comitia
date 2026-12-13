@@ -1,4 +1,4 @@
-//! PostgreSQL operator commands. No server or importer writes through this API.
+//! PostgreSQL migrations and verified runtime connections.
 use serde_json::{Value, json};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgSslMode};
@@ -258,5 +258,33 @@ async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'s
         .await
         .map_err(|_| SCHEMA)?;
     }
+    if applied >= 3 {
+        conn.execute(
+            "SELECT id,context_id,session_id,instance_id,dedupe_key,body,seq,envelope,created_at FROM comitia.messages LIMIT 0;
+             SELECT id,status,lease_version,lease_token_hash FROM comitia.tasks LIMIT 0;
+             SELECT session_id,operation_id,result FROM comitia.task_mutation_receipts LIMIT 0;
+             SELECT session_id,instance_id,context_id,seq FROM comitia.acks LIMIT 0"
+        ).await.map_err(|_| SCHEMA)?;
+    }
+    if applied >= 4 {
+        conn.execute(
+            "SELECT context_id,parent_context_id,parent_readable FROM comitia.context_parents LIMIT 0;
+             SELECT id,kind,uri FROM comitia.refs LIMIT 0;
+             SELECT session_id,context_id,instance_id,resume FROM comitia.instance_presence LIMIT 0;
+             SELECT id,occurred_at,session_id,operation,context_id,subject_id FROM comitia.audit_events LIMIT 0"
+        ).await.map_err(|_| SCHEMA)?;
+    }
     Ok(())
+}
+
+/// Runtime connections never run DDL. Each transaction selects the schema
+/// explicitly, without relying on search paths inherited from the server.
+pub async fn open(url_file: &Path, production: bool) -> Result<sqlx::PgPool, &'static str> {
+    run(url_file, production, Action::Verify).await?;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(12)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(options(url_file, production)?)
+        .await
+        .map_err(|_| HISTORY)
 }
