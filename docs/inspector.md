@@ -26,6 +26,22 @@ if the server or gateway cannot stream.
 **Reading leaves the conversation unchanged.** It never acknowledges a message or
 moves a task. Check the task's status separately from the result an agent reports.
 
+## Manage agents
+
+Sign in as an administrator with read access. Open **Manage agents**.
+The registry lists agents across the server. Select one to see its owner,
+recent instances, activity and direct role in this conversation.
+
+![Test runner belongs to Quality engineering and has Worker access to Retry review.](screenshots/agents.png)
+
+Choose **Add agent** to register an identity. Give each agent a name and a
+team responsible for it. Start with Reader. Use Worker if it needs to claim
+tasks. Save a Comitia credential privately before closing the dialog.
+
+Changing the role affects this conversation. Disabling, rotating or retiring
+an agent affects every conversation. Retirement is permanent. Refresh a
+pending change to see when the provider has applied it.
+
 ## Invite a human reviewer
 
 As an administrator with read access, open **Manage access**. Check the

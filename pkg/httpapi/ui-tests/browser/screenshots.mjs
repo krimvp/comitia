@@ -36,6 +36,7 @@ async function login(token) {
 async function capture(page, name, selector) {
   assert.equal(await page.isVisible('#connect-panel'), false);
   assert.equal(await page.isVisible('#issued'), false);
+  assert.equal(await page.isVisible('#agent-secret'), false);
   await page.mouse.move(0, 0);
   const target = selector ? page.locator(selector) : page;
   shots.set(name, await target.screenshot({animations: 'disabled', caret: 'hide'}));
@@ -116,6 +117,18 @@ try {
   await reader.selectOption('#agent-filter', reviewer);
   await reader.waitForSelector('.map-edge');
   await capture(reader, 'interactions', '#interaction-panel');
+
+  await post(owner, 'agents/create', {
+    context_id, mode: 'native', name: 'Release reviewer', owner: 'Platform team', role: 'reader'
+  });
+  await post(owner, 'agents/create', {
+    context_id, mode: 'native', name: 'Test runner', owner: 'Quality engineering', role: 'worker'
+  });
+  await admin.setViewportSize({width: 1376, height: 1100});
+  await admin.click('#manage-agents');
+  await admin.locator('#agent-list button').filter({hasText: 'Test runner'}).click();
+  await admin.locator('#agent-heading').blur();
+  await capture(admin, 'agents', '#agent-dialog');
 } finally {
   await browser.close();
 }

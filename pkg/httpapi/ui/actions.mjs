@@ -1,8 +1,14 @@
+import {agentRegistry} from './agents.mjs';
+
 // Access discovery only controls presentation. Each mutation is authorized
 // again by the service, including when a role expires while a dialog is open.
 export function conversationActions({request, sync, disconnect, participants}) {
   const $ = id => document.getElementById(id);
   const dialog = $('action-dialog'), status = $('action-status');
+  const registry = agentRegistry({request, sync, disconnect});
+  $('manage-agents').addEventListener('click', () => {
+    if (context && access?.admin) registry.open(context);
+  });
   let context, access, version = 0, review = 0, pending = false, retry;
 
   function clearDialog() {
@@ -23,8 +29,9 @@ export function conversationActions({request, sync, disconnect, participants}) {
   }
   function reset() {
     clearDialog();
+    registry.reset();
     context = access = null;
-    $('manage').hidden = $('compose').hidden = true;
+    $('manage-agents').hidden = $('manage').hidden = $('compose').hidden = true;
     $('access-label').textContent = 'Disconnected';
     $('action-note').textContent = '';
   }
@@ -36,7 +43,7 @@ export function conversationActions({request, sync, disconnect, participants}) {
       const result = await request('contexts/access', {context_id:selected.ID});
       if (current !== version) return;
       access = result;
-      $('manage').hidden = result.admin !== true;
+      $('manage-agents').hidden = $('manage').hidden = result.admin !== true;
       $('compose').hidden = result.can_post !== true;
       if (result.admin) $('access-label').textContent = 'Administrator';
       else if (result.can_post) $('access-label').textContent = 'Can post';

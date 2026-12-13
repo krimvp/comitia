@@ -49,6 +49,7 @@
       <div class="actions">
         <button id="compose" class="primary" hidden>Send guidance</button>
         <button id="manage" class="secondary" hidden>Manage access</button>
+        <button id="manage-agents" class="secondary" hidden>Manage agents</button>
         <span class="hint" id="action-note" role="status"></span>
       </div>
       <div class="view-bar"><div class="view-switch" role="group" aria-label="Conversation view"><button id="show-sequence" class="active" aria-pressed="true">Message flow</button><button id="show-map" aria-pressed="false">Interaction map</button><button id="show-timeline" aria-pressed="false">Message list</button></div><span id="route-summary" class="route-summary" role="status">All interactions</span></div>
@@ -118,6 +119,84 @@
       </details>
     </section>
     <p id="action-status" role="status"></p>
+  </dialog>
+  <dialog id="agent-dialog" class="details-dialog action-dialog agent-dialog" aria-labelledby="agent-title">
+    <div class="section-heading"><h2 id="agent-title">Manage agents</h2><button id="close-agents" class="secondary">Close</button></div>
+    <p id="agent-context"></p>
+    <p id="agent-status" role="status"></p>
+    <fieldset id="agent-controls" aria-label="Agent registry">
+      <section id="agent-inventory">
+        <div class="actions">
+          <button id="agent-add" class="primary">Add agent</button>
+          <button id="agent-refresh" class="secondary">Refresh</button>
+        </div>
+        <div class="agent-grid">
+          <div>
+            <div id="agent-list" role="group" aria-label="All agents"></div>
+            <div class="actions">
+              <button id="agent-prev" class="secondary" hidden>Previous</button>
+              <button id="agent-next" class="secondary" hidden>Next</button>
+            </div>
+          </div>
+          <article id="agent-detail" aria-labelledby="agent-heading" hidden>
+            <h3 id="agent-heading" tabindex="-1"></h3>
+            <dl id="agent-identity"></dl>
+            <p id="agent-pending" hidden></p>
+            <div id="agent-changes">
+              <form id="agent-role-form" class="actions">
+                <label>Conversation access<select id="agent-role"></select></label>
+                <button id="agent-save-role" class="secondary">Save access</button>
+              </form>
+              <p class="hint">A new grant ends when your admin session expires. Removing this grant may leave inherited access.</p>
+              <form id="agent-owner-form" class="actions" autocomplete="off">
+                <label>Owner<input id="agent-edit-owner" required maxlength="128"></label>
+                <button id="agent-save-owner" class="secondary">Save owner</button>
+              </form>
+              <p class="hint">Owner and identity changes apply across all conversations.</p>
+              <div class="actions">
+                <button id="agent-disable" class="secondary">Disable</button>
+                <button id="agent-enable" class="secondary">Enable</button>
+                <button id="agent-rotate" class="secondary">Rotate credential</button>
+                <button id="agent-retire" class="secondary">Retire</button>
+              </div>
+            </div>
+            <details><summary>Recent instances</summary><ul id="agent-instances"></ul></details>
+            <details><summary>Recent activity</summary><ul id="agent-activity"></ul></details>
+          </article>
+        </div>
+      </section>
+      <form id="agent-new" autocomplete="off" hidden>
+        <h3>Add agent</h3>
+        <div class="actions">
+          <label>Name<input id="agent-name" required maxlength="128"></label>
+          <label>Owner<input id="agent-owner" required maxlength="128" placeholder="Person or team"></label>
+        </div>
+        <label>Identity<select id="agent-mode" aria-describedby="agent-method">
+          <option value="native">Comitia credential</option>
+          <option value="managed">Managed service account</option>
+          <option value="external">Existing service account</option>
+        </select></label>
+        <p id="agent-method" class="hint"></p>
+        <div id="agent-external" hidden>
+          <label>Subject (sub)<input id="agent-subject" maxlength="512" spellcheck="false"></label>
+          <label>Client ID<input id="agent-client" maxlength="512" spellcheck="false"></label>
+        </div>
+        <label>Conversation access<select id="agent-new-role"></select></label>
+        <p class="hint">A grant ends when your admin session expires.</p>
+        <div class="actions">
+          <button id="agent-create" class="primary">Create agent</button>
+          <button id="agent-cancel" class="secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </fieldset>
+    <section id="agent-handoff" hidden>
+      <label>New agent credential<input id="agent-secret" type="password" readonly autocomplete="off" spellcheck="false"></label>
+      <p class="hint">Save this credential in your secret manager now. Closing this dialog clears it permanently.</p>
+      <div class="actions">
+        <button id="agent-reveal" class="secondary" aria-pressed="false">Show credential</button>
+        <button id="agent-done" class="primary">Done</button>
+      </div>
+    </section>
   </dialog>
 </body>
 </html>

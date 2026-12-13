@@ -7,8 +7,8 @@ import {readFile, mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn, execFileSync} from 'node:child_process';
-let server, browser, base, liveMessages, taskTitle, tasksAvailable, participantsAvailable, resume, expired, daemon, daemonHome, embedded;
-let unavailable, fixtureOwner;
+let server, browser, base, liveMessages, taskTitle, tasksAvailable, participantsAvailable, resume, expired, embedded, fixture;
+let unavailable;
 try {
   const {chromium} = await import(process.env.COMITIA_PLAYWRIGHT_MODULE || 'playwright');
   browser = await chromium.launch({headless:true,...(process.env.COMITIA_CHROMIUM?{executablePath:process.env.COMITIA_CHROMIUM}:{})});
@@ -20,25 +20,32 @@ const browserTest = (name, fn) => test(name, {skip:unavailable}, fn);
 async function startEmbedded() {
   const reserve=createServer();await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));
   const port=reserve.address().port;await new Promise(resolve=>reserve.close(resolve));
-  daemonHome=await mkdtemp(join(tmpdir(),'comitia-inspector-'));
-  fixtureOwner = JSON.parse(execFileSync(process.env.COMITIA_BINARY,
+  const daemonHome=await mkdtemp(join(tmpdir(),'comitia-inspector-'));
+  const fixtureOwner = JSON.parse(execFileSync(process.env.COMITIA_BINARY,
     ['--db',join(daemonHome,'test.db'),'bootstrap'],{env:{HOME:daemonHome,COMITIA_BOOTSTRAP_CREDENTIAL:'fixture'},stdio:['ignore','pipe','ignore']})).credential.Token;
-  daemon=spawn(process.env.COMITIA_BINARY,['--db',join(daemonHome,'test.db'),'serve','--listen',`127.0.0.1:${port}`],{env:{PATH:process.env.PATH,HOME:daemonHome},stdio:'ignore'});
+  const daemon=spawn(process.env.COMITIA_BINARY,['--db',join(daemonHome,'test.db'),'serve','--listen',`127.0.0.1:${port}`],{env:{PATH:process.env.PATH,HOME:daemonHome},stdio:'ignore'});
   let failure;daemon.on('error',error=>failure=error);
-  embedded=`http://127.0.0.1:${port}`;
+  const url=`http://127.0.0.1:${port}`;
+  async function stop() {
+    if(daemon.exitCode===null && daemon.pid) {const stopped=new Promise(resolve=>daemon.once('exit',resolve));daemon.kill();await stopped;}
+    await rm(daemonHome,{recursive:true,force:true});
+  }
   for(let attempt=0;attempt<200;attempt++) {
-    if(failure)throw failure;
-    if(daemon.exitCode!==null)throw new Error('Embedded test server exited before readiness');
-    try {if((await fetch(`${embedded}/ui/`)).ok)return;} catch {}
+    if(failure || daemon.exitCode!==null) break;
+    try {if((await fetch(`${url}/ui/`)).ok)return {url,daemonHome,fixtureOwner,stop};} catch {}
     await new Promise(resolve=>setTimeout(resolve,25));
   }
-  throw new Error('Embedded test server did not become ready');
+  await stop();
+  throw failure || new Error('Embedded test server did not become ready');
 }
 const context = {ID:'context',Name:'Regression context',WorkspaceID:'workspace'};
 const messages = Array.from({length:72}, (_, i) => ({ID:`m${i+1}`,Sequence:i+1,ContextID:context.ID,SessionID:'worker',Body:`Message ${i+1}`,CreatedAt:new Date(1700000000000+i*1000).toISOString(),envelope:{schema:'comitia.finding.v1',task_id:'task',recipient_session_ids:['reviewer'],payload:{summary:`Finding ${i+1}`,evidence_refs:['https://example.com/evidence','https://example.com/evidence']}}}));
 before(async () => {
   if(unavailable)return;
-  if(process.env.COMITIA_BINARY&&!process.env.COMITIA_UI_URL)await startEmbedded();
+  if(process.env.COMITIA_BINARY&&!process.env.COMITIA_UI_URL) {
+    fixture=await startEmbedded();
+    embedded=fixture.url;
+  }
   server = createServer(async (req,res) => {
     try {
       if (req.url.startsWith('/ui/')) {
@@ -61,8 +68,7 @@ before(async () => {
 after(async()=>{
   await browser?.close();
   if(server)await new Promise(resolve=>server.close(resolve));
-  if(daemon&&daemon.exitCode===null) {const stopped=new Promise(resolve=>daemon.once('exit',resolve));daemon.kill();await stopped;}
-  if(daemonHome)await rm(daemonHome,{recursive:true,force:true});
+  await fixture?.stop();
 });
 async function pageFor(t,width=1440,options={}) {
   const count=options.messageCount || messages.length;
@@ -414,6 +420,7 @@ for(const colorScheme of ['light','dark']) browserTest(`identity fonts and colou
 
 browserTest('administrator grants a role, facilitator steers and revocation clears the real inspector', async t => {
   if (!embedded) return t.skip('requires COMITIA_BINARY');
+  const {daemonHome,fixtureOwner} = fixture;
   const env = {PATH:process.env.PATH, HOME:daemonHome, COMITIA_BOOTSTRAP_CREDENTIAL:'fixture'};
   const run = (...args) => JSON.parse(execFileSync(process.env.COMITIA_BINARY,
     ['--db', join(daemonHome,'test.db'), ...args], {env,encoding:'utf8'}));
@@ -450,6 +457,7 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
     return {page:await login(token),id};
   }
   const observer = await grant('Observer','observer');
+  assert.equal(await observer.page.isVisible('#manage-agents'),false);
   assert.equal(await observer.page.isVisible('#manage'),false);
   assert.equal(await observer.page.isVisible('#compose'),false);
   const facilitator = await grant('Facilitator','facilitator');
@@ -471,4 +479,204 @@ browserTest('administrator grants a role, facilitator steers and revocation clea
   // Revocation closes the stream and causes an authorized recheck.
   await facilitator.page.waitForSelector('#connect-panel:visible');
   assert.equal(await facilitator.page.isVisible('#compose'),false);
+});
+
+browserTest('agent registry isolates credentials and separates conversation access from identity changes', async t => {
+  const page = await pageFor(t, 390, {messageCount:1});
+  page.setDefaultTimeout(4000);
+  assert.equal(await page.isVisible('#manage-agents'), false);
+  await page.route('**/v1/contexts/access', route => route.fulfill({json:{admin:true, session_id:'admin'}}));
+  const history = [];
+  const agents = [];
+  const now = new Date().toISOString();
+  await page.route('**/v1/agents/*', route => {
+    const path = route.request().url().split('/').pop(), input = route.request().postDataJSON();
+    history.push([path,input]);
+    if (path === 'list') return route.fulfill({json:{
+      agents, has_more:false, managed_enabled:true, external_enabled:true, issuer:'https://demo.invalid/issuer'
+    }});
+    if (path === 'create') {
+      agents.push({...input, session_id:'session-'+input.name, status:'active', generation:1,
+        synced:input.mode==='managed'?0:1, action:'create', updated_at:now,
+        instances:[{id:'one',label:'<svg onload=alert(1)>',last_seen:now}],
+        activity:[{operation:'agents/create',created_at:now}]});
+      return route.fulfill({json:{session_id:agents.at(-1).session_id, token:input.mode==='native'?'fixture':undefined}});
+    }
+    const agent = agents.find(a=>a.session_id===input.session_id);
+    if (input.action==='access') agent.role=input.role;
+    if (input.action==='owner') agent.owner=input.owner;
+    if (input.action==='disable') agent.status='disabled';
+    if (input.action==='enable') agent.status='active';
+    if (input.action==='retire') agent.status='retired';
+    return route.fulfill({json:{session_id:input.session_id, token:input.action==='rotate'?'replacement':undefined}});
+  });
+  await page.reload();
+  await page.fill('#credential','fixture');
+  await page.click('#connect');
+  await page.click('#manage-agents');
+  async function create(name, mode) {
+    await page.click('#agent-add');
+    await page.fill('#agent-name', name);
+    await page.fill('#agent-owner','Team');
+    await page.selectOption('#agent-mode', mode);
+    await page.selectOption('#agent-new-role','worker');
+    if (mode==='external') {
+      await page.fill('#agent-subject','external-1');
+      await page.fill('#agent-client','client-1');
+    }
+    await page.click('#agent-create');
+  }
+  await create('local','native');
+  await page.waitForSelector('#agent-secret:visible');
+  assert.equal(await page.getAttribute('#agent-secret','type'),'password');
+  await page.click('#agent-reveal');
+  assert.equal(await page.getAttribute('#agent-secret','type'),'text');
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+  await page.click('#agent-done');
+  await page.waitForSelector('#agent-disable');
+  assert.equal(await page.inputValue('#agent-secret'),'');
+  assert.equal(await page.locator('#agent-dialog svg').count(),0);
+  assert.ok((await page.textContent('#agent-dialog')).includes('agents/create'));
+  await page.selectOption('#agent-role','reader');
+  await page.click('#agent-save-role');
+  await page.waitForFunction(()=>document.querySelector('#agent-list').textContent.includes('Reader'));
+  await page.fill('#agent-edit-owner','Operations');
+  await page.click('#agent-save-owner');
+  await page.waitForFunction(()=>document.querySelector('#agent-list').textContent.includes('Operations'));
+  const checkWidth = async () => assert.equal(await page.locator('#agent-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await checkWidth();
+  page.on('dialog',dialog=>dialog.accept());
+  await page.click('#agent-disable');
+  await page.click('#agent-enable');
+  await page.click('#agent-rotate');
+  await page.waitForSelector('#agent-secret:visible');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#agent-secret'),'');
+  await page.click('#manage-agents');
+  await page.click('#agent-retire');
+  await page.waitForSelector('#agent-retire',{state:'hidden'});
+  await create('hosted','managed');
+  await page.waitForSelector('#agent-list :text("Pending")');
+  assert.equal(await page.isVisible('#agent-secret'),false);
+  assert.equal(await page.isVisible('#agent-rotate'),false);
+  assert.equal(await page.isVisible('#agent-disable'),true);
+  agents.at(-1).synced = 1;
+  await page.click('#agent-refresh');
+  await page.waitForSelector('#agent-rotate');
+  await create('outside','external');
+  await page.waitForSelector('#agent-list :text("outside")');
+  await checkWidth();
+  assert.equal(await page.isVisible('#agent-rotate'),false);
+  assert.deepEqual(history.filter(([p])=>p==='update').map(([,v])=>v.action),
+    ['access','owner','disable','enable','rotate','retire']);
+  assert.ok(history.every(([,v])=>v.context_id==='context'));
+  const creations = history.filter(([p])=>p==='create').map(([,v])=>v);
+  assert.deepEqual(creations.map(v=>v.mode), ['native','managed','external']);
+  assert.equal(creations[2].subject,'external-1');
+  assert.equal(creations[2].client_id,'client-1');
+  await page.click('#close-agents');
+  assert.equal(await page.textContent('#agent-list'),'');
+});
+
+browserTest('agent registry pages by session and clears closed or unauthorized views', async t => {
+  const page = await pageFor(t, 980, {messageCount:1});
+  page.setDefaultTimeout(4000);
+  await page.route('**/v1/contexts/access', route => route.fulfill({json:{admin:true}}));
+  const agent = {name:'Reviewer', owner:'Team', mode:'native', status:'active', role:'reader'};
+  let forbidden = false, release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  let count = 0;
+  await page.route('**/v1/agents/list', async route => {
+    if (forbidden) return route.fulfill({status:403});
+    const {after_id} = route.request().postDataJSON();
+    const id = after_id ? 'second' : 'first';
+    const name = ++count === 1 ? 'Stale' : agent.name;
+    if (name === 'Stale') await stalled;
+    await route.fulfill({json:{agents:[{...agent,name,session_id:id}],has_more:!after_id,next_after:id}});
+  });
+  await page.reload();
+  await page.fill('#credential','fixture');
+  await page.click('#connect');
+  const start = page.waitForRequest('**/v1/agents/list');
+  await page.click('#manage-agents');
+  await start;
+  await page.click('#close-agents');
+  await page.click('#manage-agents');
+  await page.waitForSelector('#agent-identity :text("first")');
+  const old = page.waitForResponse('**/v1/agents/list');
+  release();
+  await old;
+  await page.click('#agent-next');
+  await page.waitForSelector('#agent-identity :text("second")');
+  await page.click('#agent-prev');
+  await page.waitForSelector('#agent-identity :text("first")');
+  forbidden = true;
+  await page.click('#agent-refresh');
+  await page.waitForSelector('#connect-panel:visible');
+  assert.equal(await page.textContent('#agent-list'),'');
+  assert.equal(await page.isVisible('#agent-dialog'),false);
+});
+
+browserTest('agent registry enforces native agent lifecycle against a disposable server', async t => {
+  if (!embedded) return t.skip('requires COMITIA_BINARY');
+  const {daemonHome, fixtureOwner, url, stop} = await startEmbedded();
+  const page = await browser.newPage({viewport:{width:1280,height:840}});
+  t.after(async () => {await page.close(); await stop();});
+  const env = {PATH:process.env.PATH, HOME:daemonHome, COMITIA_CREDENTIAL:fixtureOwner};
+  const run = (...args) => JSON.parse(execFileSync(process.env.COMITIA_BINARY,
+    ['--db', join(daemonHome,'test.db'), ...args], {env,stdio:['ignore','pipe','ignore']}));
+  const workspace = run('workspace-create','--name','Registry');
+  const {ID:context_id} = run('context-create','--workspace-id',workspace.ID,'--name','Review');
+  const probe = async (token,route='contexts/get') => {
+    const response = await fetch(url+'/v1/'+route,{
+      method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+token},
+      body:JSON.stringify({context_id})
+    });
+    await response.body?.cancel();
+    return response.status;
+  };
+  page.setDefaultTimeout(7500);
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto(url+'/ui/');
+  try { await page.fill('#credential',fixtureOwner); } catch { throw new Error('Inspector credential entry failed'); }
+  await page.click('#connect');
+  await page.click('#manage-agents');
+  await page.click('#agent-add');
+  for (const mode of ['managed','external']) {
+    assert.equal(await page.locator('#agent-mode option[value="'+mode+'"]').evaluate(option=>option.disabled),true);
+  }
+  await page.fill('#agent-name','Reviewer');
+  await page.fill('#agent-owner','Security');
+  await page.selectOption('#agent-new-role','reader');
+  await page.click('#agent-create');
+  async function receive() {
+    await page.waitForSelector('#agent-secret:visible');
+    const token = await page.inputValue('#agent-secret');
+    assert.ok(token);
+    await page.click('#agent-done');
+    await page.waitForSelector('#agent-rotate');
+    assert.ok(!(await page.inputValue('#agent-secret')));
+    return token;
+  }
+  const first = await receive();
+  assert.equal(await probe(first),200);
+  assert.equal(await probe(first,'agents/list'),403);
+  await page.click('#agent-rotate');
+  const second = await receive();
+  assert.equal(await probe(first),401);
+  assert.equal(await probe(second),200);
+  await page.click('#agent-disable');
+  await page.waitForSelector('#agent-enable');
+  assert.equal(await probe(second),401);
+  assert.equal(await page.isVisible('#agent-rotate'),false);
+  await page.click('#agent-enable');
+  await page.waitForSelector('#agent-disable');
+  assert.equal(await probe(second),200);
+  await page.selectOption('#agent-role','none');
+  await page.click('#agent-save-role');
+  await page.waitForSelector('#agent-list :text("No direct access")');
+  assert.equal(await probe(second),403);
+  await page.click('#agent-retire');
+  await page.waitForSelector('#agent-list :text("retired")');
+  assert.equal(await probe(second),401);
 });

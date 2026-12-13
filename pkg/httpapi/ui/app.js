@@ -133,8 +133,10 @@ async function request(path, body, signal = controller.signal) {
   let timedOut = false;
   const deadline = setTimeout(() => { timedOut = true; abort.abort(); }, 15000);
   try {
+  const headers = {'Content-Type':'application/json', Authorization:`Bearer ${token}`};
+  if (path.startsWith('agents/')) headers['X-Comitia-Wire'] = 'canonical';
   const response = await fetch(new URL(path, apiBase), {
-    method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+    method:'POST', headers,
     body:JSON.stringify(body), signal:abort.signal, cache:'no-store', credentials:'omit', redirect:'error'
   });
   if (!response.ok) {

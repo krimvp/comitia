@@ -83,7 +83,7 @@
 .sidebar .text-button{color:var(--blue)}
 
 .actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}
-.actions:has(>button[hidden]+button[hidden] + :empty) {display:none}
+.actions:has(>#action-note:empty):not(:has(>button:not([hidden]))) {display:none}
 .action-dialog {width:min(510px,calc(100% - 24px));overflow-wrap:anywhere}
 .action-dialog label {display:grid;gap:5px;margin:12px 0;font-size:14px;font-weight:600;min-width:0}
 .action-dialog .actions {align-items:start;margin:0}
@@ -104,3 +104,35 @@
 #directory-list article{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 #directory-list p{margin:3px 0;font-size:14px}
 #directory-list button{color:var(--error)}
+
+.agent-dialog {width:min(840px,calc(100% - 24px))}
+.agent-dialog #agent-controls {padding:0;margin:0;border:0;min-width:0}
+.agent-dialog .actions {align-items:center;gap:8px}
+.agent-dialog .primary {margin:0}
+.agent-dialog h3 {margin:0;padding:0;border:0;scroll-margin-top:70px}
+.agent-dialog .hint {margin:4px 0 16px}
+#agent-context {margin:8px 0 0;font-weight:600}
+#agent-status {color:var(--blue);font-size:14px}
+#agent-new,#agent-handoff {max-width:510px;margin:auto}
+.agent-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);gap:22px;margin-top:18px}
+#agent-list {max-height:54dvh;overflow:auto;display:grid;gap:6px;padding:6px;margin:-6px -6px 6px}
+#agent-list button {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;align-items:center;text-align:left;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:12px}
+#agent-list button[aria-pressed=true],#agent-list button:hover {background:var(--selected);border-color:var(--blue)}
+#agent-list small {grid-column:1/-1;color:var(--muted);font-size:14px}
+#agent-list span {font-size:13px;border-radius:4px;background:var(--code-bg);padding:2px 6px;text-transform:capitalize}
+#agent-list .active {color:var(--live);background:var(--live-fill)}
+#agent-list .pending,#agent-pending {color:var(--warning);background:var(--warning-bg)}
+#agent-pending {padding:8px 12px}
+#agent-identity {display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:14px}
+#agent-identity dd {margin:0}
+#agent-identity dt {color:var(--muted)}
+#agent-detail details {margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+#agent-detail summary {cursor:pointer;font-weight:600}
+#agent-detail ul {font-size:14px;padding-left:18px}
+#agent-changes form {border-top:1px solid var(--line);align-items:end}
+#agent-changes form button {margin-bottom:12px}
+#agent-retire {color:var(--error)}
+@media(max-width:720px) {
+  .agent-grid {grid-template-columns:minmax(0,1fr);gap:14px}
+  #agent-list {max-height:25dvh}
+}
