@@ -47,6 +47,15 @@ impl Fixture {
     async fn run(&self, route: &str, body: Value) -> Value {
         self.api.call(&self.owner, route, body).await.unwrap()
     }
+    // Keep polling the reader while a writer commits. Timing out a borrowed
+    // request future can suspend it with a SQLite read transaction open.
+    async fn wait(&self, token: &str, route: &'static str, body: Value) -> crate::Result<Value> {
+        let api = self.api.clone();
+        let token = token.to_owned();
+        tokio::spawn(async move { api.call(&token, route, body).await })
+            .await
+            .unwrap()
+    }
     async fn task(&self, title: &str) -> Value {
         self.run(
             "tasks/create",
@@ -325,8 +334,13 @@ async fn changes_are_authorized_high_water_marks_and_waits_keep_filters() {
         );
     }
 
-    let change = f.run("contexts/changes", json!({"context_id": f.cid,"after":0}));
-    let filtered = f.run(
+    let change = f.wait(
+        &f.owner,
+        "contexts/changes",
+        json!({"context_id": f.cid,"after":0}),
+    );
+    let filtered = f.wait(
+        &f.owner,
         "messages/wait",
         json!({"context_id": f.cid, "from_instance":"worker","page":true}),
     );
@@ -336,7 +350,7 @@ async fn changes_are_authorized_high_water_marks_and_waits_keep_filters() {
     assert!(timeout(pending, &mut change).await.is_err());
     assert!(timeout(pending, &mut filtered).await.is_err());
     f.task("signal a task event").await;
-    let first = timeout(prompt, change).await.unwrap();
+    let first = timeout(prompt, change).await.unwrap().unwrap();
     assert_eq!(first["sequence"], 1);
     assert!(first["created_at"].is_string());
     assert!(timeout(pending, &mut filtered).await.is_err());
@@ -346,7 +360,7 @@ async fn changes_are_authorized_high_water_marks_and_waits_keep_filters() {
         "body":"update","dedupe_key":"note","agent_instance":{"id":"worker"}}}),
     )
     .await;
-    let page = timeout(prompt, filtered).await.unwrap();
+    let page = timeout(prompt, filtered).await.unwrap().unwrap();
     assert_eq!(page["page"]["messages"][0]["sequence"], 2);
     assert_eq!(
         f.run(
@@ -363,7 +377,7 @@ async fn changes_are_authorized_high_water_marks_and_waits_keep_filters() {
             json!({"context_id":f.cid,"name":"reader","role":"observer","ttl_seconds":60}),
         )
         .await;
-    let wait = f.api.call(
+    let wait = f.wait(
         role["token"].as_str().unwrap(),
         "contexts/changes",
         json!({"context_id":f.cid,"after":2}),
@@ -380,7 +394,8 @@ async fn unsignalled_sqlite_writer_is_visible_during_wait() {
     use tokio::time::{Duration, timeout};
     let f = Fixture::new().await;
     let independent = Fixture::open(&f.dir, false).await;
-    let wait = f.run(
+    let wait = f.wait(
+        &f.owner,
         "contexts/changes",
         json!({"context_id": f.cid, "after":0,"timeout_seconds":10}),
     );
@@ -396,7 +411,10 @@ async fn unsignalled_sqlite_writer_is_visible_during_wait() {
         .await
         .unwrap();
     assert_eq!(
-        timeout(Duration::from_secs(3), wait).await.unwrap(),
+        timeout(Duration::from_secs(3), wait)
+            .await
+            .unwrap()
+            .unwrap(),
         json!({"sequence":1,"created_at":sent["message"]["created_at"]})
     );
 }
@@ -412,7 +430,7 @@ async fn idle_wait_rechecks_expired_access_without_a_write() {
         )
         .await;
     let token = role["token"].as_str().unwrap();
-    let wait = f.api.call(
+    let wait = f.wait(
         token,
         "contexts/changes",
         json!({"context_id":f.cid,"after":0, "timeout_seconds":10}),
