@@ -74,6 +74,12 @@ pub(crate) fn source_files(path: &Path, live: bool) -> Result<(), &'static str> 
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
+            // SQLite can unlink a live journal between path lookup and stat.
+            // Zero links means it already vanished, just like NotFound above.
+            // Offline sidecars and non-regular files were rejected earlier.
+            if file != path && meta.nlink() == 0 {
+                continue;
+            }
             if meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
                 return Err(UNSAFE);
             }
@@ -164,6 +170,37 @@ mod tests {
     use super::*;
     use crate::open;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn live_journal_can_disappear_during_inspection() {
+        use std::os::unix::fs::{OpenOptionsExt, symlink};
+        let dir = tempdir().unwrap();
+        let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let journal = sidecars(db.path()).last().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..3000 {
+                    fs::OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .mode(0o600)
+                        .open(&journal)
+                        .unwrap();
+                    fs::remove_file(&journal).unwrap();
+                }
+            });
+            for _ in 0..15000 {
+                source_files(db.path(), true).unwrap();
+            }
+        });
+        symlink(db.path(), &journal).unwrap();
+        assert_eq!(source_files(db.path(), true), Err(UNSAFE));
+        fs::remove_file(&journal).unwrap();
+        let other = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        fs::hard_link(other.path(), &journal).unwrap();
+        assert_eq!(source_files(db.path(), true), Err(UNSAFE));
+    }
 
     #[tokio::test]
     async fn restore_is_a_standalone_verified_point_in_time() {
