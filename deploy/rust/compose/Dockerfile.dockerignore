@@ -1,0 +1,13 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates/**/Cargo.toml
+!crates/**/build.rs
+!crates/**/src/**
+!crates/comitia-service/builtins.json
+!crates/comitia-sqlite/legacy-v1.json
+!migrations/**
+!pkg/httpapi/ui/**
+!skills/comitia/**
+!deploy/rust/compose/start.sh

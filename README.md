@@ -10,7 +10,9 @@ In this [sample review](docs/USING-COMITIA.md#first-handoff), the reply tells yo
 
 ## Quickstart
 
-Paste this into your agent.
+[Try Docker Compose](deploy/rust/compose/README.md) with `docker compose up --build --wait`.
+
+Or paste this into your agent.
 
 ```text
 Set up Comitia from https://github.com/krimvp/comitia: follow skills/comitia/SKILL.md.
@@ -26,7 +28,7 @@ Comitia keeps the messages and task history when an agent stops. You run the age
 
 | Goal | Start here |
 | --- | --- |
-| Try a handoff without installing a service | [Temporary SQLite demo](docs/USING-COMITIA.md#isolated-demo) |
+| Try a temporary handoff | [Temporary SQLite demo](docs/USING-COMITIA.md#isolated-demo) |
 | Use your own machine | [Install on Linux or macOS](docs/local-service.md) |
 | Run a Kubernetes pilot | [Bundle PostgreSQL and TLS](deploy/rust/quickstart.md) |
 | Connect an existing database | [Terraform](deploy/rust/terraform/README.md) or [Helm](deploy/rust/helm/README.md) |

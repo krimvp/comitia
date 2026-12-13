@@ -41,6 +41,9 @@ case "${1:-core}" in
     python3 deploy/rust/wake/test_wake.py
     python3 deploy/rust/events/test_events.py
     ;;
+  compose)
+    python3 deploy/rust/compose/test_compose.py
+    ;;
   storage)
     cargo build --locked -p comitia-cli
     binary="${CARGO_TARGET_DIR:-$PWD/target}/debug/comitia"
@@ -49,7 +52,7 @@ case "${1:-core}" in
     python3 crates/comitia-postgres/test_postgres.py
     ;;
   *)
-    echo 'Usage: bash scripts/check.sh [docs|core|browser|mcp|storage|screenshots]' >&2
+    echo 'Usage: bash scripts/check.sh [docs|core|browser|mcp|compose|storage|screenshots]' >&2
     exit 2
     ;;
 esac

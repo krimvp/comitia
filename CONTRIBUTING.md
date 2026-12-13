@@ -24,6 +24,7 @@ Use the [check script](scripts/check.sh) for work that crosses a boundary. Run t
 | `bash scripts/check.sh docs` | Links, examples, the local demo and session handoff | jq |
 | `bash scripts/check.sh core` | Formatting, Clippy, workspace, Python and JavaScript tests | jq and Node 22 |
 | `bash scripts/check.sh mcp` | Legacy tools, live subscriptions, extensions, launcher and signed webhooks | OpenSSL 3 |
+| `bash scripts/check.sh compose` | Local startup, sign-in, logs and replay after restart | Docker with Compose |
 | `bash scripts/check.sh storage` | Protocol, import, SQLite and PostgreSQL | Docker, OpenSSL and jq |
 | `bash scripts/check.sh browser` | Inspector and landing page in Chromium | Node 22 and npm. The script installs locked test packages and Chromium. |
 

@@ -1,0 +1,36 @@
+# Local trial only. The daemon keeps its loopback listener inside the stack.
+services:
+  comitia:
+    build:
+      context: .
+      dockerfile: deploy/rust/compose/Dockerfile
+    ports:
+      - target: 8080
+        published: "${COMITIA_LOCAL_PORT:-8392}"
+        host_ip: 127.0.0.1
+    volumes:
+      - local-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 15s
+
+  proxy:
+    image: nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    network_mode: service:comitia
+    entrypoint: [nginx, -g, "daemon off;"]
+    volumes:
+      - ./deploy/rust/compose/local.conf:/etc/nginx/nginx.conf:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/readyz]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  local-data:
