@@ -15,6 +15,7 @@ This guide is for anyone changing the code, person or agent. Read
   Chromium for the browser tests (installed per directory, see below).
 - `git` and `jq` (the executable recipes in `scripts/test_docs_onboarding.py`
   skip without `jq`).
+- The [Rust pilot](crates/comitia-cli/README.md) uses rustup, a C compiler, OpenSSL and Docker for its database tests.
 
 ## Build
 

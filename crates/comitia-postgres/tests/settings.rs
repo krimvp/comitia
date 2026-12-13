@@ -9,7 +9,7 @@ fn file(content: &str) -> NamedTempFile {
 }
 
 #[test]
-fn production_needs_explicit_verified_tls() {
+fn production_and_remote_hosts_need_explicit_verified_tls() {
     let url = "postgresql://test:sensitive_marker@db.test:5432/comitia";
     for suffix in [
         "",
@@ -19,7 +19,10 @@ fn production_needs_explicit_verified_tls() {
         "?sslmode=verify-ca",
     ] {
         let path = file(&format!("{url}{suffix}"));
-        validate(path.path(), false).unwrap();
+        assert!(validate(path.path(), false).is_err());
+        let local = file(&format!("{url}{suffix}").replace("db.test", "127.0.0.1"));
+        validate(local.path(), false).unwrap();
+        assert!(validate(local.path(), true).is_err());
         assert!(validate(path.path(), true).is_err());
     }
     let path = file(&format!(

@@ -37,7 +37,6 @@ One line per document: who it is for and what it answers. The groups follow the
 ## Contributing
 
 - [Rust migration](rust-migration.md) tracks compatibility, storage, release and cutover criteria.
-
 - [Contributing](../CONTRIBUTING.md): for contributors, people or agents; prerequisites, build, tests, recipes and rules.
 - [Code map](code-map.md): for contributors; where each domain lives and how a request travels through the code.
 - [Scripts](../scripts/README.md): for contributors; what each script does and which tests cover it.

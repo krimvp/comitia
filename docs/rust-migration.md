@@ -6,6 +6,12 @@
 
 At `3cad7e5` the [shared server](shared-server.md) has scoped sessions, conversation roles, human guidance, structured request logs and optional OTLP tracing. The 3D viewer is retired. Preserve the inspector and the [authorization invariants](security.md). Go opens SQLite and performs transactional schema setup and repairs. A version number alone cannot prove compatibility. There is no Go PostgreSQL backend. The per-user backup tool assumes a managed installation layout, so a custom shared-server database needs a separate recovery procedure.
 
+## Progress
+
+The [operator pilot](../crates/comitia-cli/README.md) implements the first parts of stages 0–2. The [compatibility suite](../tests/conformance/run.py) exercises the Go CLI, REST and MCP against disposable state. Rust can validate [configuration](../crates/comitia-config/README.md), verify standalone Go SQLite snapshots and migrate a test PostgreSQL database through the identity and context lifecycle schemas. The upgrade test covers an existing facilitator grant and refusal by the older binary.
+
+Next, add storage transaction tests shared between engines and port the first authenticated conversation read. Prove that revocation and expiry block access before adding write operations. The Rust executable cannot serve clients, import SQLite, back up a running service or replace the Go installer yet.
+
 ## Delivery sequence
 
 0. **Freeze behavior.** Run black-box scenarios against a named binary with disposable state. Start with authentication, conversation access, replay and revocation. Extend to CLI exit codes, HTTP error shapes and headers, MCP negotiation and tool schemas, inspector workflows, retries, dedupe, lease races and stale claim rejection. Normalize only generated values. Run the same suite against both implementations and record intentional differences.

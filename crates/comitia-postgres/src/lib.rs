@@ -115,10 +115,14 @@ fn options(path: &Path, production: bool) -> Result<PgConnectOptions, &'static s
     if opts.get_socket().is_some() || opts.get_database().is_none() {
         return Err(BAD_URL);
     }
-    if production
+    let loopback = opts
+        .get_host()
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    if (production || !loopback)
         && (mode != Some("verify-full") || !matches!(opts.get_ssl_mode(), PgSslMode::VerifyFull))
     {
-        return Err("production PostgreSQL requires sslmode=verify-full");
+        return Err("production or remote PostgreSQL requires sslmode=verify-full");
     }
     Ok(opts.application_name("comitia").disable_statement_logging())
 }
@@ -158,6 +162,9 @@ pub async fn run(url_file: &Path, production: bool, action: Action) -> Result<Va
         .map_err(|_| HISTORY)?;
 
     let applied = check_history(&mut tx).await?;
+    if applied > 0 {
+        check_schema(&mut tx, applied).await?;
+    }
     if action == Action::Migrate {
         tx.ensure_migrations_table().await.map_err(|_| HISTORY)?;
         for migration in MIGRATIONS.iter().skip(applied) {
@@ -175,8 +182,8 @@ pub async fn run(url_file: &Path, production: bool, action: Action) -> Result<Va
     if action != Action::Status && pending != 0 {
         return Err("PostgreSQL has pending migrations");
     }
-    if count > 0 {
-        check_schema(&mut tx).await?;
+    if count != applied {
+        check_schema(&mut tx, count).await?;
     }
     tx.commit()
         .await
@@ -229,7 +236,7 @@ async fn check_history(conn: &mut PgConnection) -> Result<usize, &'static str> {
     Ok(history.len())
 }
 
-async fn check_schema(conn: &mut PgConnection) -> Result<(), &'static str> {
+async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'static str> {
     // Resolve every required column without scanning any application data.
     conn.execute(
         "SELECT id, name, admin, created_at FROM comitia.principals LIMIT 0;
@@ -242,5 +249,14 @@ async fn check_schema(conn: &mut PgConnection) -> Result<(), &'static str> {
     )
     .await
     .map_err(|_| SCHEMA)?;
+    if applied >= 2 {
+        conn.execute(
+            "SELECT context_id, archived_at FROM comitia.context_archives LIMIT 0;
+             SELECT context_id, creator_grant_id, creating_grant_id
+                 FROM comitia.context_creators LIMIT 0",
+        )
+        .await
+        .map_err(|_| SCHEMA)?;
+    }
     Ok(())
 }

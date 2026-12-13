@@ -179,7 +179,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "comitia-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "comitia-config",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-config"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "serde",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-postgres"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde_json",
  "sqlx",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-sqlite"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde_json",
  "sqlx",
