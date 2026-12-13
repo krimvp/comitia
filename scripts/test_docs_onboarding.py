@@ -126,7 +126,7 @@ class OnboardingContracts(unittest.TestCase):
                 'set -eu', setup,
                 'trap \'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; rm -rf "$demo"\' EXIT',
                 handoff,
-                '''demo_call() { { printf '%s\\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs-test","version":"1"}}}'; cat; } | "$demo/demo-mcp" mcp | jq -c 'if .error then error(.error.message) elif .id == 1 then . else empty end'; }''',
+                '''demo_call() { { printf '%s\\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs-test","version":"1"}}}'; cat; } | python3 tests/conformance/stdio.py "$demo/demo-mcp" mcp | jq -c 'if .error then error(.error.message) elif .id == 1 then . else empty end'; }''',
                 'COMITIA_CREDENTIAL=invalid "$demo/demo-mcp" server-info >/dev/null',
                 "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"server_info\",\"arguments\":{}}}' | demo_call | jq -e '.result.structuredContent.result.features | length > 0' >/dev/null",
                 *mcp_steps,
