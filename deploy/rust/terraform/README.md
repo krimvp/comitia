@@ -2,6 +2,8 @@
 
 This root configuration manages one [Helm release](../helm/README.md) on an existing Kubernetes cluster. The default release is `pilot` in `coordination`. The Service is private. The Rust application is still in alpha, so use a dedicated test database until the [cutover criteria](../../../docs/rust-migration.md) pass.
 
+This guide uses external PostgreSQL. For a database in the release, follow [the bundled setup](../quickstart.md#install-with-terraform).
+
 ## Prepare once
 
 1. Install Terraform 1.7+ and kubectl. Terraform uses the locked HashiCorp Helm provider. The Helm CLI is optional for this path.

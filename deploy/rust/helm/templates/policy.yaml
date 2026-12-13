@@ -26,9 +26,15 @@ spec:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
     - to:
+        {{- if .Values.postgresql.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "comitia.pgLabels" . | nindent 14 }}
+        {{- else }}
         {{- range .Values.databaseCIDRs }}
         - ipBlock:
             cidr: {{ . | quote }}
+        {{- end }}
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ int .Values.databasePort }}}

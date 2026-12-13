@@ -14,6 +14,15 @@ capabilities:
   drop: ["ALL"]
 {{- end -}}
 
+{{- define "comitia.pgLabels" -}}
+app.kubernetes.io/name: comitia-postgresql
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end -}}
+
+{{- define "comitia.pgSecret" -}}
+{{ default (printf "%s-pg" .Release.Name) .Values.postgresql.serverSecret }}
+{{- end -}}
+
 {{- define "comitia.validate" -}}
 {{- if not (regexMatch "^[a-z][a-z0-9-]*$" .Release.Name) }}
 {{- fail "use a release name beginning with a letter and without dots for the ClusterIP Service" }}
@@ -23,7 +32,14 @@ capabilities:
 {{- fail "image and proxyImage must be immutable repository@sha256 references" }}
 {{- end }}
 {{- end }}
-{{- if or (not .Values.databaseCIDRs) (not (kindIs "slice" .Values.databaseCIDRs)) }}
+{{- if .Values.postgresql.enabled }}
+{{- if or .Values.databaseCIDRs (ne (int .Values.databasePort) 5432) (not .Values.databaseCA) }}
+{{- fail "bundled PostgreSQL requires databaseCA=true, databasePort=5432 and no databaseCIDRs" }}
+{{- end }}
+{{- if has (include "comitia.pgSecret" .) (list .Values.runtimeSecret .Values.tlsSecret) }}
+{{- fail "the database server needs a separate Secret" }}
+{{- end }}
+{{- else if or (not .Values.databaseCIDRs) (not (kindIs "slice" .Values.databaseCIDRs)) }}
 {{- fail "databaseCIDRs must list the PostgreSQL destination ranges" }}
 {{- end }}
 {{- if or .Values.collectorHost .Values.collectorCIDRs }}

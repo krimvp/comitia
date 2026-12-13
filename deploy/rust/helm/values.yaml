@@ -7,7 +7,7 @@ tlsSecret: comitia-tls
 # Optional extra keys in runtimeSecret.
 databaseCA: false
 identityPolicy: false
-# Required. Allow only specific PostgreSQL address ranges.
+# External PostgreSQL only. Leave empty when using the bundled database.
 databaseCIDRs: []
 databasePort: 5432
 # Optional HTTPS OTLP/HTTP traces and metrics. Set host and ranges together.
@@ -18,3 +18,11 @@ collectorCIDRs: []
 imagePullSecrets: []
 # Scale down before offline migrations. No migration runs in this chart.
 maintenance: false
+# Optional single-node database. Initialize with ../quickstart.py.
+postgresql:
+  enabled: false
+  image: docker.io/library/postgres@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  storage: 10Gi
+  storageClass: ""
+  # Existing Secret with password, tls.key and tls.crt. Defaults to <release>-pg.
+  serverSecret: ""

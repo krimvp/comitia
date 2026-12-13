@@ -7,6 +7,8 @@ override_resource {
 
 variables {
   context     = "offline"
+  namespace   = "coordination"
+  release     = "pilot"
   values_file = "tests/valid.yaml"
 }
 
@@ -61,5 +63,19 @@ run "maintenance" {
       strcontains(data.helm_template.comitia.manifest, item)
     ])
     error_message = "The maintenance plan must stop the workload while preserving the operator settings."
+  }
+}
+
+run "bundled_database" {
+  command = plan
+  variables {
+    values_file = "tests/bundled.yaml"
+  }
+  assert {
+    condition = alltrue([
+      for item in ["kind: StatefulSet", "volumeClaimTemplates:", "pilot-pg", "hostssl comitia"] :
+      strcontains(data.helm_template.comitia.manifest, item)
+    ]) && !strcontains(data.helm_template.comitia.manifest, "ipBlock:")
+    error_message = "The internal PostgreSQL path needs a private persistent database and pod selectors."
   }
 }

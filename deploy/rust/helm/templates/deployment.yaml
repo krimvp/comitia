@@ -48,11 +48,20 @@ spec:
               {{- if .Values.identityPolicy }}
               install -m 0400 /source/identity.toml /runtime/identity.toml
               {{- end }}
+              {{- if .Values.postgresql.enabled }}
+              # On reinstall the retained database and application start together.
+              attempts=0
+              until comitia-rs --production true --postgres-url-file /runtime/url doctor; do
+                attempts=$((attempts + 1))
+                if [ "$attempts" -ge 30 ]; then exit 1; fi
+                sleep 3
+              done
+              {{- end }}
           securityContext:
             {{- include "comitia.security" . | nindent 12 }}
           resources:
             requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 100m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
           volumeMounts:
             - {name: source, mountPath: /source, readOnly: true}
             - {name: runtime, mountPath: /runtime}

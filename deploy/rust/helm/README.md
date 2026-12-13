@@ -2,6 +2,8 @@
 
 This alpha chart deploys one Rust daemon and an HTTPS sidecar in the same pod. Use a dedicated test database until the [cutover criteria](../../../docs/rust-migration.md) pass. The ClusterIP Service exposes 443 only. NGINX terminates TLS on 8443, then connects to the daemon at 127.0.0.1:8390. HTTPS probes check the proxy, daemon and database readiness. The workload has a dedicated service account with no token mount or RBAC bindings.
 
+This guide uses external PostgreSQL. For a database in the release, follow [the bundled setup](../quickstart.md#install-with-helm).
+
 ## Prepare a release
 
 Use Helm 3 or [Terraform](../terraform/README.md) with a Linux Kubernetes 1.25+ cluster with IPv4, a dedicated namespace and a CNI enforcing ingress and egress NetworkPolicy. Limit who can create or modify workloads, labels, ConfigMaps and Secrets in that namespace. Enable Secret encryption at rest. The chart allows clients in that namespace with the label `comitia-access: pilot` for release `pilot`. Clients still need Comitia credentials. Egress allows DNS to `k8s-app=kube-dns` in `kube-system` and the configured PostgreSQL addresses and port. Check DNS labels, service address translation, firewall rules and other additive policies in your cluster. There is no external Ingress or OTLP egress by default.
@@ -81,7 +83,7 @@ curl --fail --cacert /secure/service-ca.crt --resolve pilot-comitia.coordination
 
 ## Upgrade and recover
 
-Plan downtime for the single-replica Recreate deployment. Stop writers. Set `maintenance: true` in the current values and repeat the install command to scale the Deployment to zero. Confirm `kubectl --context "$context" -n coordination get pods -l app.kubernetes.io/instance=pilot` shows no pods before any DDL. Back up PostgreSQL and prove restoration in isolation. Repeat the operator migration, grant refresh and verification with the new release. Update the digest, remove the maintenance setting, upgrade and repeat the access checks. If previously scaled down, confirm the replica count returns to one. A Helm rollback cannot reverse database changes. Follow the [recovery procedure](../README.md#upgrades-and-recovery) with a compatible schema and reconcile later writes before switching.
+Plan downtime for the single-replica Recreate deployment. Stop writers. Set `maintenance: true` in the current values and repeat the install command to scale the Deployment to zero. Confirm `kubectl --context "$context" -n coordination get pods -l app.kubernetes.io/name=comitia,app.kubernetes.io/instance=pilot` shows no pods before any DDL. Back up PostgreSQL and prove restoration in isolation. Repeat the operator migration, grant refresh and verification with the new release. Update the digest, remove the maintenance setting, upgrade and repeat the access checks. If previously scaled down, confirm the replica count returns to one. A Helm rollback cannot reverse database changes. Follow the [recovery procedure](../README.md#upgrades-and-recovery) with a compatible schema and reconcile later writes before switching.
 
 ## Offline checks
 

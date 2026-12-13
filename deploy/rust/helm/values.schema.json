@@ -5,7 +5,7 @@
   "required": [
     "image", "proxyImage", "runtimeSecret", "tlsSecret", "databaseCA", "identityPolicy",
     "databaseCIDRs", "databasePort", "collectorHost", "collectorPort", "collectorCIDRs",
-    "maintenance", "imagePullSecrets"
+    "maintenance", "imagePullSecrets", "postgresql"
   ],
   "properties": {
     "image": {"$ref": "#/definitions/image"},
@@ -18,11 +18,22 @@
       "uniqueItems": true,
       "items": {"$ref": "#/definitions/secret"}
     },
+    "postgresql": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "storage", "storageClass", "serverSecret"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "storage": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"},
+        "storageClass": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/secret"}]},
+        "serverSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/secret"}]}
+      }
+    },
     "databaseCA": {"type": "boolean"},
     "identityPolicy": {"type": "boolean"},
     "databaseCIDRs": {
       "type": "array",
-      "minItems": 1,
       "uniqueItems": true,
       "items": {"$ref": "#/definitions/cidr"}
     },

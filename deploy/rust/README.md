@@ -91,7 +91,10 @@ The mount contains `config.toml`, the runtime URL file and any private CA. Exclu
 
 ## Kubernetes
 
-Use [Terraform](terraform/README.md) or [Helm](helm/README.md) to install the same digest-pinned chart on an existing cluster. Start with [pilot.example.yaml](pilot.example.yaml). Both paths use the PostgreSQL deployment above, existing Secrets, a TLS sidecar and a private ClusterIP Service. Choose one release manager per installation.
+Choose one database path and one release manager per installation. Both use a private HTTPS Service and an NGINX sidecar.
+
+- [Bundled PostgreSQL](quickstart.md) includes persistent storage, TLS, migrations and owner setup for a single-node pilot.
+- **External PostgreSQL** uses the database above and existing Secrets. Start with [pilot.example.yaml](pilot.example.yaml) and deploy with [Terraform](terraform/README.md) or [Helm](helm/README.md).
 
 ## Upgrades and recovery
 

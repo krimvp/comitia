@@ -22,6 +22,19 @@ helm template pilot . "${flags[@]}" --is-upgrade --set maintenance=true \
 assert_render paused 'replicas: 0'
 assert_render paused 'name: "registry-read"'
 assert_render default 'replicas: 1'
+bundle=(--set "image=$image" --set postgresql.enabled=true,databaseCA=true)
+helm template pilot . "${bundle[@]}" --set postgresql.storageClass=fast >"$scratch/bundle"
+assert_render bundle 'kind: StatefulSet'
+assert_render bundle 'storageClassName: "fast"'
+assert_render bundle 'volumeClaimTemplates:'
+assert_render bundle 'hostssl comitia comitia_runtime all scram-sha-256'
+assert_render bundle 'secretName: "pilot-pg"'
+assert_render bundle 'until comitia-rs --production true --postgres-url-file /runtime/url doctor'
+test "$(grep -c 'kind: NetworkPolicy' "$scratch/bundle")" = 2
+if grep -Eq 'ipBlock:|kind: (Secret|Job)|db migrate|bootstrap' "$scratch/bundle"; then
+    echo "Unexpected external egress, credentials or automatic migration" >&2
+    exit 1
+fi
 assert_render default 'comitia-access: "pilot"'
 assert_render default 'install -m 0400 /source/url /runtime/url'
 assert_render default '127.0.0.1:8390'
@@ -44,7 +57,7 @@ assert_render default 'proxy_set_header X-Forwarded-For "";'
 assert_render default 'proxy_set_header Forwarded "";'
 test "$(grep -c 'readOnlyRootFilesystem: true' "$scratch/default")" = 3
 test "$(grep -c 'automountServiceAccountToken: false' "$scratch/default")" = 2
-if grep -Eq 'OTEL_|4318|identity.toml|ca.crt|kind: (Secret|Job)|containerPort: 8390|hostNetwork:|hostPort:' "$scratch/default"; then
+if grep -Eq 'OTEL_|4318|identity.toml|ca.crt|kind: (Secret|Job|StatefulSet)|containerPort: 8390|hostNetwork:|hostPort:' "$scratch/default"; then
     echo "Unexpected mount, credentials, migration or public listener" >&2
     exit 1
 fi
@@ -56,6 +69,13 @@ reject() {
 }
 reject
 reject --set "image=$image"
+reject "${bundle[@]}" --set databaseCA=false
+reject "${bundle[@]}" --set 'databaseCIDRs[0]=192.0.2.17/32'
+reject "${bundle[@]}" --set databasePort=5433
+reject "${bundle[@]}" --set postgresql.image=postgres:latest
+reject "${bundle[@]}" --set postgresql.storage=0Gi
+reject "${bundle[@]}" --set postgresql.serverSecret=comitia-runtime
+reject "${bundle[@]}" --set postgresql.password=oops
 reject "${flags[@]}" --set-string maintenance=false
 reject "${flags[@]}" --set 'imagePullSecrets[0]=bad/name'
 reject "${flags[@]}" --set 'imagePullSecrets[0]=duplicate' --set 'imagePullSecrets[1]=duplicate'

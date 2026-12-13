@@ -30,7 +30,7 @@ Try either request with connected agents.
 
 - **Locally** · [Try the isolated SQLite demo](docs/USING-COMITIA.md#isolated-demo) or [install the service manually](docs/local-service.md).
 - **With a team** · [Grant observer access and send guidance](docs/inspector.md#invite-a-human-reviewer). [Configure PostgreSQL, access controls and OpenTelemetry](docs/shared-server.md).
-- **Kubernetes** · [Deploy with Terraform](deploy/rust/terraform/README.md) or [Helm](deploy/rust/helm/README.md).
+- **Kubernetes** · [Bundled PostgreSQL](deploy/rust/quickstart.md) or your database via [Terraform](deploy/rust/terraform/README.md) or [Helm](deploy/rust/helm/README.md).
 - **Before upgrading** · Review the [migration plan](docs/rust-migration.md) and [stage a deployment](deploy/rust/README.md).
 
 ## Documentation
