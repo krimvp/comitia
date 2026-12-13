@@ -1,6 +1,8 @@
 //! Loopback HTTP adapter, credential-bound remote client and MCP stdio bridge.
 mod inspector;
 mod listener;
+mod machine;
+pub use machine::Machine;
 mod mcp;
 mod wire;
 pub use mcp::{mcp, mcp_with_sessions};
@@ -28,11 +30,24 @@ pub async fn client(
     Remote::new(server_url, token)?.call(route, body).await
 }
 
+enum Credential<'a> {
+    Bearer(&'a str),
+    Machine(&'a Machine),
+}
+
 struct Remote<'a> {
     client: Client,
     url: Url,
-    token: &'a str,
+    credential: Credential<'a>,
     sessions: Option<&'a std::path::Path>,
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(70))
+        .no_proxy()
+        .redirect(redirect::Policy::none())
 }
 
 fn valid_token(token: &str) -> bool {
@@ -60,17 +75,11 @@ impl<'a> Remote<'a> {
         {
             return Err(Error::Invalid);
         }
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(70))
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .build()
-            .map_err(|_| Error::Internal)?;
+        let client = client_builder().build().map_err(|_| Error::Internal)?;
         Ok(Self {
             client,
             url,
-            token,
+            credential: Credential::Bearer(token),
             sessions: None,
         })
     }
@@ -79,16 +88,25 @@ impl<'a> Remote<'a> {
         let route = wire::route(name).ok_or(Error::NotFound)?;
         let mut url = self.url.clone();
         url.set_path(&format!("/v1/{route}"));
+        let token = match self.credential {
+            Credential::Bearer(token) => std::borrow::Cow::Borrowed(token),
+            Credential::Machine(machine) => std::borrow::Cow::Owned(machine.bearer().await?),
+        };
         let mut response = self
             .client
             .post(url)
-            .bearer_auth(self.token)
+            .bearer_auth(token.as_ref())
             .header(WIRE, CANONICAL)
             .json(&body)
             .send()
             .await
             .map_err(|_| Error::Internal)?;
         let status = response.status();
+        if status == 401
+            && let Credential::Machine(machine) = self.credential
+        {
+            machine.invalidate(&token).await;
+        }
         let canonical = response.headers().get(WIRE).is_some_and(|h| h == CANONICAL);
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Internal)? {

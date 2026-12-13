@@ -27,6 +27,9 @@ struct Cli {
     /// Private file containing a session token for client requests.
     #[arg(long, global = true)]
     credential_file: Option<PathBuf>,
+    /// Private OAuth client credentials and pinned HTTPS server for an agent.
+    #[arg(long, global = true, conflicts_with_all = ["credential_file", "server_url", "identity_policy"])]
+    agent_file: Option<PathBuf>,
     #[command(flatten)]
     overrides: Overrides,
     #[command(subcommand)]

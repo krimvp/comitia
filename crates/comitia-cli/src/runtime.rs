@@ -81,12 +81,14 @@ async fn service(config: &Config, policy: Option<&std::path::Path>) -> Result<Se
 pub enum Endpoint<'a> {
     Local(Service, &'a str),
     Remote(&'a str, &'a str),
+    Machine(&'a comitia_http::Machine),
 }
 
 impl Endpoint<'_> {
     pub async fn call(&self, route: &str, body: Value) -> Result<Value, Error> {
         match self {
             Self::Local(service, secret) => service.call(secret, route, body).await,
+            Self::Machine(machine) => machine.call(route, body).await,
             Self::Remote(url, secret) => comitia_http::client(url, secret, route, body).await,
         }
     }
@@ -117,6 +119,16 @@ pub async fn execute(cli: Cli, name: &str) -> Result<Option<Value>, Failure> {
         .ok()
         .filter(|v| !v.is_empty());
     let url = cli.server_url.clone().or_else(|| from_env.clone());
+    if cli.agent_file.is_some()
+        && (url.is_some()
+            || std::env::var_os("COMITIA_CREDENTIAL").is_some()
+            || !matches!(
+                cli.command,
+                Command::Call { .. } | Command::Client(_) | Command::Mcp { sessions_dir: None }
+            ))
+    {
+        return Err("agent file requires a client command without other credentials, sessions directory or server override".into());
+    }
     if matches!(
         cli.command,
         Command::Mcp { .. }
@@ -129,29 +141,40 @@ pub async fn execute(cli: Cli, name: &str) -> Result<Option<Value>, Failure> {
         if from_env.is_some() && url != from_env && cli.credential_file.is_none() {
             return Err("server override conflicts with credential endpoint".into());
         }
-        let secret = credential(&cli)?;
-        if let Command::Mcp { sessions_dir } = cli.command {
-            let sessions_dir = sessions_dir.or_else(|| {
-                std::env::var_os("COMITIA_SESSIONS_DIR")
-                    .filter(|value| !value.is_empty())
-                    .map(std::path::PathBuf::from)
-            });
-            comitia_http::mcp_with_sessions(
-                url.as_deref().ok_or("mcp requires --server-url")?,
-                &secret,
-                sessions_dir.as_deref(),
-            )
-            .await?;
-            return Ok(None);
-        }
-        let endpoint = match &url {
-            Some(url) => Endpoint::Remote(url, &secret),
-            None => {
-                let config = Config::load(cli.config.as_deref(), cli.overrides)?;
-                Endpoint::Local(
-                    service(&config, cli.identity_policy.as_deref()).await?,
+        let machine;
+        let secret;
+        let endpoint = if let Some(path) = &cli.agent_file {
+            machine = comitia_http::Machine::connect(&read_secret(path)?).await?;
+            if matches!(cli.command, Command::Mcp { .. }) {
+                machine.mcp().await?;
+                return Ok(None);
+            }
+            Endpoint::Machine(&machine)
+        } else {
+            secret = credential(&cli)?;
+            if let Command::Mcp { sessions_dir } = cli.command {
+                let sessions_dir = sessions_dir.or_else(|| {
+                    std::env::var_os("COMITIA_SESSIONS_DIR")
+                        .filter(|value| !value.is_empty())
+                        .map(std::path::PathBuf::from)
+                });
+                comitia_http::mcp_with_sessions(
+                    url.as_deref().ok_or("mcp requires --server-url")?,
                     &secret,
+                    sessions_dir.as_deref(),
                 )
+                .await?;
+                return Ok(None);
+            }
+            match &url {
+                Some(url) => Endpoint::Remote(url, &secret),
+                None => {
+                    let config = Config::load(cli.config.as_deref(), cli.overrides)?;
+                    Endpoint::Local(
+                        service(&config, cli.identity_policy.as_deref()).await?,
+                        &secret,
+                    )
+                }
             }
         };
         let v1 = name == "comitia";

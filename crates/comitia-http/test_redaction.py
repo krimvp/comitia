@@ -95,6 +95,13 @@ def exercise(binary, home):
                         client.close()
                 server=Server(binary,home,int(match[1]))
                 cid=server.post(owner,"contexts/create",create_context={"workspace_id":wid,"name":marker})["context"]["id"]
+                agent = server.post(owner, "agents/create", context_id=cid, mode="native",
+                                    role="reader", name=marker, owner=marker)
+                sid = agent["session_id"]
+                server.post(agent["token"], "contexts/access", context_id=cid)
+                fresh = server.post(owner, "agents/update", context_id=cid,
+                                    session_id=sid, action="rotate")
+                server.post(owner, "agents/list", context_id=cid)
                 listen=rpc("subscriptions/listen",marker, _meta=META | {"comitia.dev/reconnect":True},
                            notifications={"resourceSubscriptions":[f"comitia://contexts/{cid}/messages"]})
                 with request(server,owner,listen) as stream:
@@ -121,10 +128,10 @@ def exercise(binary, home):
         if metric not in metrics:
             raise RuntimeError("missing subscription telemetry")
     for data in [stdout, log.read_bytes(), traces, metrics]:
-        if any(value.encode() in data for value in (owner,marker,cid)):
+        if any(value.encode() in data for value in (owner, marker, cid, sid, agent["token"], fresh["token"])):
             raise RuntimeError("private request data found in diagnostics")
     events = [json.loads(line) for line in log.read_bytes().splitlines() if line.startswith(b"{")]
-    if [event["status"] for event in events] != [200, 404, 200, 200, 200]:
+    if [event["status"] for event in events] != [200, 404] + [200] * 7:
         raise RuntimeError("missing request completion event")
     for event in events:
         request_id = event["request_id"].encode()

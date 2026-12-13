@@ -30,7 +30,10 @@ struct Handle {
 // normal credential and grant checks in the service, including on retries.
 fn key(endpoint: &Endpoint<'_>) -> hmac::Key {
     let token = match endpoint {
-        Endpoint::Stdio(remote) => remote.token,
+        Endpoint::Stdio(remote) => match remote.credential {
+            crate::Credential::Bearer(token) => token,
+            crate::Credential::Machine(machine) => machine.handle_key(),
+        },
         Endpoint::Http(_, token) => token,
     };
     let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());

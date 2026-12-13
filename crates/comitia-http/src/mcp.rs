@@ -455,7 +455,9 @@ async fn frame(
 ) -> Option<Value> {
     let tools = || {
         TOOLS.iter().filter(|tool| {
-            matches!(endpoint, Endpoint::Stdio(_)) || tool.name != "delegate_session"
+            tool.name != "delegate_session"
+                || matches!(endpoint, Endpoint::Stdio(remote)
+                if matches!(remote.credential, crate::Credential::Bearer(_)))
         })
     };
     let id = &input["id"];
@@ -570,11 +572,15 @@ pub async fn mcp_with_sessions(
     let mut remote =
         Remote::new(server_url, token).map_err(|_| "invalid MCP server or credential")?;
     remote.sessions = sessions;
+    serve_remote(&remote).await
+}
+
+pub(super) async fn serve_remote(remote: &Remote<'_>) -> Result<(), &'static str> {
     let defaults=std::env::var("COMITIA_AGENT_INSTANCE").ok().filter(|v|!v.is_empty()).map(|id|{
         json!({"id":id,"label":std::env::var("COMITIA_AGENT_INSTANCE_LABEL").unwrap_or_default()})
     });
     run(
-        &remote,
+        remote,
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         defaults,
