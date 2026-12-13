@@ -325,6 +325,15 @@ async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'s
         .await
         .map_err(|_| SCHEMA)?;
     }
+    if applied >= 7 {
+        conn.execute(
+            "SELECT session_id,name,owner,mode,issuer,subject,client_id,token_hash,status,
+                    generation,synced,action,valid_after,requested_by,updated_at
+             FROM comitia.agents LIMIT 0",
+        )
+        .await
+        .map_err(|_| SCHEMA)?;
+    }
     let complete: bool = sqlx::query_scalar(include_str!("verify_constraints.sql"))
         .bind(applied as i32)
         .fetch_one(&mut *conn)

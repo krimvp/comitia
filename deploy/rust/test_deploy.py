@@ -159,7 +159,7 @@ else:
             self.run_release(version, "activate", "--config", self.config, fail=True)
             sql("REVOKE comitia_migrator FROM comitia_runtime")
             for permission, table in [("UPDATE (body)", "messages"), ("DELETE", "audit_events"),
-                                      ("INSERT", "_sqlx_migrations")]:
+                                      ("UPDATE (issuer)", "agents"), ("INSERT", "_sqlx_migrations")]:
                 sql(f"GRANT {permission} ON comitia.{table} TO comitia_runtime")
                 self.run_release(version, "activate", "--config", self.config, fail=True)
                 sql(f"REVOKE {permission} ON comitia.{table} FROM comitia_runtime")
@@ -170,6 +170,7 @@ else:
             self.run_release(version, "migrate", "--config", self.config, fail=True)
             for table, denied in [("_sqlx_migrations", "INSERT,UPDATE,DELETE,TRUNCATE"),
                                   ("audit_events", "UPDATE,DELETE,TRUNCATE"),
+                                  ("agents", "UPDATE,DELETE,TRUNCATE"),
                                   ("messages", "UPDATE,DELETE,TRUNCATE")]:
                 self.assertEqual(sql(f"SELECT has_table_privilege('comitia_runtime',"
                                      f"'comitia.{table}', '{denied}')"), "f")

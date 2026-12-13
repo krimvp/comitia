@@ -6,6 +6,7 @@ WITH required(name, mutable) AS (
         ('sessions', 'revoked_at'), ('grants', 'revoked_at'), ('context_archives', ''),
         ('context_creators', ''), ('context_parents', ''), ('task_mutation_receipts', ''),
         ('federated_users', ''), ('federated_presence', 'expires_at'),
+        ('agents', 'owner,subject,token_hash,status,generation,synced,action,valid_after,requested_by,updated_at'),
         ('messages', ''), ('audit_events', ''), ('refs', ''),
         ('instance_presence', 'label,last_seen,resume'),
         ('acks', 'seq,updated_at'),

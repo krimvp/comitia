@@ -265,6 +265,10 @@ def recovery(directory, binary, container, port, sql, bindir, source):
 
     # A partial restore may leave all data and the migration ledger intact.
     # Check each missing guarantee separately so one failure cannot mask another.
+    sql("ALTER TABLE comitia.agents DROP CONSTRAINT agents_issuer_subject_key", "rehearsal")
+    verify(False)
+    sql("ALTER TABLE comitia.agents ADD UNIQUE (issuer, subject)", "rehearsal")
+    verify(True)
     sql("ALTER TABLE comitia.messages DROP CONSTRAINT messages_context_id_seq_key", "rehearsal")
     verify(False)
     sql("ALTER TABLE comitia.messages ADD UNIQUE (context_id, seq)", "rehearsal")
@@ -346,8 +350,8 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(command, ["migrate", "migrate"]))
     assert results[0] == results[1] == command("migrate")
-    assert results[0]["version"] == 6 and results[0]["pending"] == 0
-    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "6"
+    assert results[0]["version"] == 7 and results[0]["pending"] == 0
+    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "7"
     assert sql("SELECT to_regclass('public._sqlx_migrations') IS NULL") == "t"
 
     # Exercise an upgrade with existing grants. Use the actual predecessor
@@ -357,14 +361,14 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
         assert command("migrate", cli=[previous])["version"] == 1
     else:
         sql("""
-            DROP TABLE comitia.federated_presence, comitia.federated_users;
+            DROP TABLE comitia.agents, comitia.federated_presence, comitia.federated_users;
             DROP TABLE comitia.context_parents, comitia.audit_events, comitia.refs, comitia.instance_presence,
                        comitia.messages, comitia.acks, comitia.task_mutation_receipts, comitia.tasks;
             DROP TABLE comitia.context_archives, comitia.context_creators;
             DELETE FROM comitia._sqlx_migrations WHERE version>1;
         """)
     assert command("status") == {
-        "backend": "postgres", "version": 1, "pending": 5, "status": "pending"
+        "backend": "postgres", "version": 1, "pending": 6, "status": "pending"
     }
     command("verify", fail=True)
 

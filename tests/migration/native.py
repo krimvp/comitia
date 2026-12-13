@@ -28,10 +28,14 @@ def exercise(directory, binary, previous):
             return json.loads(result.stdout)
 
     owner = run("bootstrap", cli=previous or binary, bootstrap=True)
+    if not previous:
+        # Reconstruct the prior release in this private, disposable database.
+        with sqlite3.connect(database) as db:
+            db.executescript("DROP TABLE agents; DELETE FROM _sqlx_migrations WHERE version=7;")
+    assert run("db", "status")["pending"] >= 1
+    run("db", "verify", fail=-1)
+    run("db", "migrate")
     if previous:
-        assert run("db", "status")["pending"] >= 1
-        run("db", "verify", fail=-1)
-        run("db", "migrate")
         run("db", "verify", cli=previous, fail=-1)
     assert run("db", "verify")["verified"]
     assert run("db", "migrate")["pending"] == 0

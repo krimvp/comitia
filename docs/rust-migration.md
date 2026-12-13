@@ -8,6 +8,14 @@ accept the upgrade.
 Version 0.1.0-alpha.5 retired the previous source tree and toolchain.
 `137e635` is the last revision with both implementations.
 
+## Alpha.9 deployment checks
+
+Migration 0007 adds the agent registry. Stop writers, back up schema 6
+and run `db migrate` before restarting. For PostgreSQL, refresh
+[runtime grants](../deploy/rust/grants.sql) as the schema owner and run
+`doctor` as the service. Existing sessions keep their permissions.
+Restore the previous backup and binary together if rollback is needed.
+
 ## Alpha.8 deployment checks
 
 This release keeps schema 6. Upgrade from alpha.7 without a migration.

@@ -102,8 +102,8 @@ class Upgrade(unittest.TestCase):
             subprocess.run([BINARY, "--production", "true", "--postgres-url-file",
                             self.settings / "migrator.url", "db", "migrate"], env={}, check=True)
             # Reconstruct the prior schema only in this temporary database.
-            sql("""DROP TABLE comitia.federated_presence, comitia.federated_users;
-                   DELETE FROM comitia._sqlx_migrations WHERE version=6;
+            sql("""DROP TABLE comitia.agents;
+                   DELETE FROM comitia._sqlx_migrations WHERE version=7;
                    GRANT USAGE ON SCHEMA comitia TO comitia_backup;
                    GRANT SELECT ON ALL TABLES IN SCHEMA comitia TO comitia_backup;""")
             subprocess.run(cmd, check=True, env=env)
@@ -137,10 +137,10 @@ class Upgrade(unittest.TestCase):
             broken = {**env, "PATH": f"{self.root}:{env['PATH']}"}
             result = subprocess.run([*cmd, "--apply"], capture_output=True, env=broken)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(sql("SELECT max(version) FROM comitia._sqlx_migrations"), "5")
+            self.assertEqual(sql("SELECT max(version) FROM comitia._sqlx_migrations"), "6")
             subprocess.run([*cmd, "--apply"], check=True, env=env)
             self.assertEqual(len(list(self.backups.glob("*/comitia.dump"))), 1)
-            self.assertEqual(sql("SELECT max(version) FROM comitia._sqlx_migrations"), "6")
+            self.assertEqual(sql("SELECT max(version) FROM comitia._sqlx_migrations"), "7")
             subprocess.run(cmd, check=True, env=env)
 
 
