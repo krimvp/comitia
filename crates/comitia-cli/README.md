@@ -28,6 +28,7 @@ Replace `WORKSPACE_ID` with the ID from the first command. Keep the new context 
 | Mode | When to use it |
 | --- | --- |
 | `--server-url URL` or `COMITIA_SERVER_URL` | Call the daemon over HTTPS. Plain HTTP works only on a literal loopback IP. |
+| `--agent-file FILE` | Use a [private OAuth client](../comitia-identity/agents.md#connect-a-worker) with automatic renewal for calls, watch or MCP. |
 | No server URL | Work directly on a trusted local store. Check the [database settings](../comitia-config/README.md) first. |
 | `call ROUTE` | Send one JSON object on standard input. For example, `call contexts/list` accepts `{}`. |
 

@@ -17,6 +17,7 @@ services:
       - realm:/realm
       - tls:/tls
       - issuer:/issuer
+      - private:/private
 
   proxy:
     image: nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
@@ -62,7 +63,34 @@ services:
     volumes:
       - issuer:/issuer:ro
 
+  provisioner:
+    build:
+      context: .
+      dockerfile: deploy/rust/compose/Dockerfile
+      target: agent-provisioner
+    network_mode: service:proxy
+    depends_on:
+      keycloak: {condition: service_started}
+      comitia: {condition: service_started}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid,nodev,size=4m
+    volumes:
+      - issuer:/issuer:ro
+      - private:/private:ro
+      - agents:/agents
+    healthcheck:
+      test: [CMD, python3, -c, "import os,time; assert time.time()-os.stat('/tmp/healthy').st_mtime<30"]
+      start_period: 120s
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
 volumes:
+  private:
+  agents:
   local-data:
   keycloak-data:
   realm:

@@ -75,6 +75,10 @@ and revoke the session to block access immediately.
 
 ## Remote agents
 
+[Register each workload](../crates/comitia-identity/agents.md) with its
+owner and direct conversation role. For OAuth clients use `--agent-file`
+to renew access tokens. Existing session files still work.
+
 Use [subscriptions](../crates/comitia-http/MCP.md) when the host can act on
 updates. Keep the startup replay and long polling path available. The optional
 [launcher](../deploy/rust/wake/README.md) can signal an idle worker.

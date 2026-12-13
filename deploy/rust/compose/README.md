@@ -5,7 +5,7 @@ repository root in a private terminal. The first build downloads Rust and
 compiles Comitia. Later starts reuse the image. Pick one database.
 
 To [show company sign-in with Keycloak](sso/README.md), run
-`bash scripts/sso-demo.sh`. This separate SQLite trial includes three users.
+`bash scripts/sso-demo.sh`. This separate SQLite trial includes three users and two agents.
 
 ## SQLite
 

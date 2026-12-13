@@ -42,12 +42,15 @@ case "${1:-core}" in
     python3 deploy/rust/events/test_events.py
     ;;
   sso)
+    cargo build --locked -p comitia-cli
+    python3 -B -m unittest discover -s deploy/rust/compose/sso
     npm ci --prefix pkg/httpapi/ui-tests/browser
     pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install chromium
     export COMPOSE_FILE="$PWD/compose.sso.yaml" COMPOSE_PROJECT_NAME="comitia-sso-check-$$"
     trap 'docker compose down --volumes --rmi local' EXIT
     docker compose up --build --wait --wait-timeout 180
     node deploy/rust/compose/sso/check.mjs
+    python3 deploy/rust/compose/sso/check_agents.py "${CARGO_TARGET_DIR:-$PWD/target}/debug/comitia-rs"
     ;;
   compose)
     python3 deploy/rust/compose/test_compose.py

@@ -64,6 +64,7 @@ jobs:
           python3 crates/comitia-http/test_redaction.py --binary target/debug/comitia-rs
           python3 tests/migration/native.py --binary target/debug/comitia-rs
           python3 tests/conformance/identity.py --binary target/debug/comitia-rs
+          python3 -B -m unittest discover -s deploy/rust/compose/sso
           bash scripts/check.sh mcp
           python3 deploy/rust/test_deploy.py
           python3 deploy/rust/test_quickstart.py

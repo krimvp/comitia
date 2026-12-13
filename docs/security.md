@@ -77,6 +77,11 @@ no access. Group changes may take until expiry to take effect. For immediate
 cutoff, use `sessions/revoke`. This permanently disables the group directory
 entry across all conversations.
 
+[Agent identities](../crates/comitia-identity/agents.md) use a separate
+registry. Keep provisioning credentials away from the daemon. A provisioner
+can bind managed clients to subjects. Protect it as part of your identity
+system. Disable a compromised agent in Comitia before rotating its secret.
+
 ## Deployment boundary
 
 Protect the host, database and owner separately from clients. Embedded code

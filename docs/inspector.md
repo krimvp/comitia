@@ -34,7 +34,7 @@ recent instances, activity and direct role in this conversation.
 
 ![Test runner belongs to Quality engineering and has Worker access to Retry review.](screenshots/agents.png)
 
-Choose **Add agent** to register an identity. Give each agent a name and a
+Choose **Add agent** to [register an identity](../crates/comitia-identity/agents.md). Give each agent a name and a
 team responsible for it. Start with Reader. Use Worker if it needs to claim
 tasks. Save a Comitia credential privately before closing the dialog.
 

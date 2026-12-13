@@ -7,6 +7,9 @@ and the user's local access on each request. Keep a separate local administrator
 [Try the local Keycloak demo](../../deploy/rust/compose/sso/README.md)
 to see observer, facilitator and denied access before connecting a provider.
 
+For workloads, [register an agent](agents.md). Each agent can use a
+local credential or a dedicated OAuth client.
+
 ## Browser sign-in
 
 Register a **public** OAuth client with the exact HTTPS callback for your
@@ -66,7 +69,7 @@ expiry. Disconnecting leaves the provider session open.
   Under `[bindings]`, map the stable `sub` claim to its unique session ID.
   Explicit bindings take priority and receive only their local grants.
 - An optional top-level `required_group` applies to everyone. Require a
-  binding or at least one matching role as well.
+  binding, a matching role or a registered agent identity as well.
 - Use session revocation for immediate offboarding. Changes at the provider
   can take until token expiry to take effect. Comitia does no introspection.
 

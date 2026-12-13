@@ -42,6 +42,10 @@ version. More application replicas cannot cover a database outage.
 
 ## Verify agent delivery
 
+[Register a service account](../../crates/comitia-identity/agents.md)
+for each workload. Test a read-only account, task claims, token renewal,
+rotation and immediate cutoff. Keep provider administration separate.
+
 [Check each MCP host](../../crates/comitia-http/MCP.md) on the same deployment.
 Post guidance during a disconnect. Verify that the agent replays it after
 reconnecting. Repeat with streaming disabled. Revoke a listener during a

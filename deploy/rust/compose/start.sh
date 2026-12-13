@@ -42,10 +42,16 @@ if [ "${1:-}" = sso ]; then
     context=$(cat /data/local/context)
     echo "$context" | grep -Eq '^[0-9a-f]{32}$'
     ca=$(cat /issuer/ca.crt)
+    provisioner=$(cat /issuer/provisioner.sha256)
+    echo "$provisioner" | grep -Eq '^[0-9a-f]{64}$'
     cat >/data/local/identity.toml <<POLICY
 issuer = "https://127.0.0.1:8443/realms/comitia"
 audience = "urn:comitia:api"
 max_token_age_seconds = 300
+
+[agents]
+enabled = true
+provisioner_sha256 = "$provisioner"
 
 [browser]
 client_id = "inspector"
@@ -65,6 +71,18 @@ group = "facilitators"
 context_id = "$context"
 role = "facilitator"
 POLICY
+    # Create each identity once using the local administrator before serving.
+    # The separate worker gets no administrator credential from Comitia.
+    agent() {
+        test ! -f "/data/local/$1.id" || return 0
+        sid=$(printf '{"name":"%s","owner":"Demo team","mode":"managed","role":"%s","context_id":"%s"}' "$1" "$2" "$context" |
+            comitia-rs --identity-policy /data/local/identity.toml --credential-file /data/local/owner.token call agents/create |
+            sed -nE 's/.*"session_id":"([0-9a-f]{32})".*/\1/p')
+        test -n "$sid"
+        printf '%s\n' "$sid" >"/data/local/$1.id"
+    }
+    agent review-worker worker
+    agent audit-reader reader
     exec comitia-rs --identity-policy /data/local/identity.toml serve
 fi
 
