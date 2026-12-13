@@ -64,11 +64,18 @@ session. Keep token files private and verify TLS beyond loopback.
 Turn off shell tracing. Keep secrets out of command arguments, URLs, telemetry,
 repository files, conversations and resume metadata.
 
-[Federated verification](../crates/comitia-identity/README.md) maps signed
-tokens to restricted local sessions. A daemon with the policy rejects local
-tokens for mapped sessions. Protect the policy and load it consistently.
-For immediate cutoff, revoke the local session. The daemon checks signatures
-offline.
+[Federated verification](../crates/comitia-identity/README.md) checks signed
+access tokens against pinned keys or provider keys cached for up to five
+minutes. Use the same policy on all replicas. An explicit binding takes
+priority over groups. The service rejects local credentials for bound sessions.
+
+For group members, the service checks roles from the presented token on each
+request. The directory stores issuer and subject. Only administrators can
+read them through `users/list`. Participants see a generated name.
+Routing records let agents address members until token expiry. They grant
+no access. Group changes may take until expiry to take effect. For immediate
+cutoff, use `sessions/revoke`. This permanently disables the group directory
+entry across all conversations.
 
 ## Deployment boundary
 

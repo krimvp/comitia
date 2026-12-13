@@ -1,0 +1,36 @@
+image: registry.example.org/platform/comitia@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+replicaCount: 3
+databaseCIDRs: [192.0.2.17/32]
+runtimeSecret: api-runtime
+secretRevision: "rotation-2"
+reloader: true
+identityPolicy: true
+identityCIDRs: [192.0.2.25/32]
+resources:
+  requests: {cpu: 300m, memory: 512Mi}
+  limits: {cpu: "2", memory: 2Gi}
+proxyResources:
+  limits: {cpu: 500m}
+proxyLimits:
+  concurrentRequests: 64
+  requestsPerSecond: 100
+  burst: 200
+ingress:
+  enabled: true
+  className: traefik-internal
+  host: comitia.example.org
+  tlsSecret: comitia-edge
+  clusterIssuer: internal-issuer
+  serviceCASecret: comitia-service-ca
+  controllerNamespace: gateways
+  controllerPodLabels: {app.kubernetes.io/instance: traefik-internal}
+networkPolicy:
+  dnsCIDRs: [192.0.2.53/32]
+  additionalClients:
+    - namespace: agents
+      podLabels: {app: auditor}
+backup:
+  enabled: true
+  host: pg.example.org
+  secret: comitia-backup
+  claim: encrypted-backups

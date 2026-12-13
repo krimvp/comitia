@@ -10,6 +10,7 @@ opentelemetry_sdk = { version = "0.31", default-features = false, features = ["t
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "trace", "metrics", "reqwest-blocking-client"] }
 reqwest = { workspace = true, features = ["blocking"] }
 tokio.workspace = true
+rand.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

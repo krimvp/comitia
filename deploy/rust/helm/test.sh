@@ -22,9 +22,80 @@ helm template pilot . "${flags[@]}" --is-upgrade --set maintenance=true \
 assert_render paused 'replicas: 0'
 assert_render paused 'name: "registry-read"'
 assert_render default 'replicas: 1'
+assert_render default 'type: Recreate'
+helm template pilot . "${flags[@]}" --set networkPolicy.dnsNamespace=cluster-dns \
+  --set networkPolicy.dnsPodLabels.k8s-app=null --set networkPolicy.dnsPodLabels.component=resolver >"$scratch/dns"
+assert_render dns 'kubernetes.io/metadata.name: "cluster-dns"'
+assert_render dns 'matchLabels: {"component":"resolver"}'
+enterprise=(-n coordination -f ../terraform/tests/enterprise.yaml)
+helm lint . --strict "${enterprise[@]}"
+helm template pilot . "${enterprise[@]}" >"$scratch/enterprise"
+assert_render enterprise 'replicas: 3'
+assert_render enterprise 'type: RollingUpdate'
+assert_render enterprise 'maxSurge: 1'
+assert_render enterprise 'maxUnavailable: 0'
+assert_render enterprise 'kind: PodDisruptionBudget'
+assert_render enterprise 'podAntiAffinity:'
+assert_render enterprise 'cpu: 300m'
+assert_render enterprise 'memory: 2Gi'
+assert_render enterprise 'cpu: 500m'
+assert_render enterprise 'comitia.io/secret-revision: "rotation-2"'
+assert_render enterprise 'secret.reloader.stakater.com/reload: "api-runtime,comitia-tls"'
+assert_render enterprise 'rate=100r/s;'
+assert_render enterprise 'limit_conn clients 64;'
+assert_render enterprise 'limit_req zone=requests burst=200 nodelay;'
+assert_render enterprise 'kind: Ingress'
+assert_render enterprise 'ingressClassName: "traefik-internal"'
+assert_render enterprise 'cert-manager.io/cluster-issuer: "internal-issuer"'
+assert_render enterprise 'secretName: "comitia-edge"'
+assert_render enterprise 'router.tls: "true"'
+assert_render enterprise 'service.serversscheme: https'
+assert_render enterprise 'service.serverstransport: "coordination-pilot-comitia@kubernetescrd"'
+assert_render enterprise 'kind: ServersTransport'
+assert_render enterprise 'insecureSkipVerify: false'
+assert_render enterprise 'serverName: "pilot-comitia.coordination.svc"'
+assert_render enterprise 'secret: "comitia-service-ca"'
+assert_render enterprise 'kubernetes.io/metadata.name: "gateways"'
+assert_render enterprise 'kubernetes.io/metadata.name: "agents"'
+assert_render enterprise 'matchLabels: {"app":"auditor"}'
+assert_render enterprise 'cidr: "192.0.2.25/32"'
+assert_render enterprise 'protocol: TCP, port: 443'
+assert_render enterprise 'cidr: "192.0.2.53/32"'
+if grep -Eq 'kube-dns|kube-system' "$scratch/enterprise"; then
+    echo "DNS CIDRs should replace the pod rule" >&2
+    exit 1
+fi
+helm template pilot . "${enterprise[@]}" --set maintenance=true >"$scratch/drained"
+assert_render drained 'replicas: 0'
+assert_render drained 'suspend: true'
+assert_render enterprise 'kind: CronJob'
+assert_render enterprise 'suspend: false'
+assert_render enterprise 'concurrencyPolicy: Forbid'
+assert_render enterprise 'activeDeadlineSeconds: 3600'
+assert_render enterprise 'secretName: "comitia-backup"'
+assert_render enterprise 'claimName: "encrypted-backups"'
+assert_render enterprise 'value: "pg.example.org"'
+assert_render enterprise 'name: PGSSLMODE, value: verify-full'
+assert_render enterprise 'pg_restore --exit-on-error --file=/dev/null'
+assert_render enterprise 'sha256sum -c comitia.sha256'
+test "$(grep -c '192.0.2.25/32' "$scratch/enterprise")" = 1
+test "$(grep -c '192.0.2.17/32' "$scratch/enterprise")" = 2
+test "$(grep -c '192.0.2.53/32' "$scratch/enterprise")" = 2
+sh -n files/backup.sh
+if grep -Fq 'kind: PodDisruptionBudget' "$scratch/drained"; then exit 1; fi
+if grep -Eq 'kind: (Ingress|ServersTransport|PodDisruptionBudget|CronJob)|secret-revision|stakater' "$scratch/default"; then
+    echo "Unexpected opt-in resources" >&2
+    exit 1
+fi
 bundle=(--set "image=$image" --set postgresql.enabled=true,databaseCA=true)
 helm template pilot . "${bundle[@]}" --set postgresql.storageClass=fast >"$scratch/bundle"
 assert_render bundle 'kind: StatefulSet'
+if grep -Eq 'comitia_backup|kind: CronJob' "$scratch/bundle"; then exit 1; fi
+helm template pilot . "${bundle[@]}" -n coordination \
+  --set backup.enabled=true,backup.secret=pg-reader,backup.claim=archives >"$scratch/backups"
+assert_render backups 'hostssl comitia comitia_backup all scram-sha-256'
+assert_render backups 'value: "pilot-pg.coordination.svc"'
+test "$(grep -c 'kind: NetworkPolicy' "$scratch/backups")" = 3
 assert_render bundle 'storageClassName: "fast"'
 assert_render bundle 'volumeClaimTemplates:'
 assert_render bundle 'hostssl comitia comitia_runtime all scram-sha-256'
@@ -69,6 +140,29 @@ reject() {
 }
 reject
 reject --set "image=$image"
+reject "${enterprise[@]}" --set backup.host=
+reject "${enterprise[@]}" --set backup.secret=api-runtime
+reject "${enterprise[@]}" --set backup.claim=data-pilot-pg-0
+reject "${enterprise[@]}" --set backup.claim=
+reject "${enterprise[@]}" --set backup.schedule=invalid
+reject "${enterprise[@]}" --set backup.database=postgresql://unsafe
+reject "${bundle[@]}" --set backup.enabled=true,backup.secret=pilot-pg,backup.claim=archives
+reject "${bundle[@]}" --set replicaCount=2
+reject "${flags[@]}" --set replicaCount=0
+reject "${flags[@]}" --set proxyLimits.concurrentRequests=0
+reject "${flags[@]}" --set resources.limits.cpu=0
+reject "${flags[@]}" --set resources.requests.memory=0Mi
+reject "${flags[@]}" --set 'identityCIDRs[0]=192.0.2.25/32'
+reject "${flags[@]}" --set 'networkPolicy.additionalClients[0].namespace=agents'
+reject "${flags[@]}" --set networkPolicy.dnsPodLabels=null
+reject "${flags[@]}" --set ingress.enabled=true
+reject "${enterprise[@]}" --set ingress.host=ftp://invalid
+reject "${enterprise[@]}" --set ingress.serviceCASecret=comitia-tls
+reject "${enterprise[@]}" --set ingress.tlsSecret=api-runtime
+reject "${enterprise[@]}" --set ingress.controllerPodLabels=null
+reject "${enterprise[@]}" --set ingress.controllerNamespace=
+reject "${enterprise[@]}" --set 'networkPolicy.dnsCIDRs[0]=0.0.0.0/0'
+reject "${enterprise[@]}" --set 'identityCIDRs[0]=::/0'
 reject "${bundle[@]}" --set databaseCA=false
 reject "${bundle[@]}" --set 'databaseCIDRs[0]=192.0.2.17/32'
 reject "${bundle[@]}" --set databasePort=5433
@@ -125,8 +219,14 @@ if [[ "${TEST_PROXY:-0}" == 1 ]]; then
         -keyout "$scratch/tls/tls.key" -out "$scratch/tls/tls.crt" 2>/dev/null
     chmod 0750 "$scratch/tls"
     chmod 0440 "$scratch/tls/"*
-    docker run --rm --network none --read-only --user 101:101 --group-add "$(id -g)" \
-        --tmpfs /tmp:uid=101,gid=101,mode=700 --security-opt=no-new-privileges --cap-drop=ALL \
-        -v "$scratch/tls:/tls:ro" -v "$PWD/files:/config:ro" --entrypoint /usr/sbin/nginx \
-        "$proxy" -e stderr -t -c /config/nginx.conf
+    mkdir -m 755 "$scratch/config"
+    for manifest in default enterprise; do
+        # Exercise the actual generated ConfigMap for both sets of rate limits.
+        sed -n '/^  nginx.conf: |$/,/^---$/s/^    //p' "$scratch/$manifest" >"$scratch/config/nginx.conf"
+        chmod 0644 "$scratch/config/nginx.conf"
+        docker run --rm --network none --read-only --user 101:101 --group-add "$(id -g)" \
+            --tmpfs /tmp:uid=101,gid=101,mode=700 --security-opt=no-new-privileges --cap-drop=ALL \
+            -v "$scratch/tls:/tls:ro" -v "$scratch/config:/config:ro" --entrypoint /usr/sbin/nginx \
+            "$proxy" -e stderr -t -c /config/nginx.conf
+    done
 fi

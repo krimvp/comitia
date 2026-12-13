@@ -16,8 +16,8 @@ def encode(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def exercise(binary, home):
-    db = ["--db", "fixture.db"]
+def exercise(binary, home, postgres=None):
+    db = ["--postgres-url-file", postgres] if postgres else ["--db", "fixture.db"]
     env = {"HOME": home, "COMITIA_BOOTSTRAP_CREDENTIAL": secrets.token_hex(32)}
     owner = json.loads(subprocess.check_output([binary, *db, "bootstrap"], cwd=home, env=env))
     admin = owner["credential"]["Token"]
@@ -45,6 +45,18 @@ def exercise(binary, home):
     policy.write_text(f'''issuer = "https://login.example.org/team"
 audience = "urn:comitia:test"
 required_group = "staff"
+[[group_roles]]
+group = "reviewers"
+context_id = "{cid}"
+role = "observer"
+[[group_roles]]
+group = "leads"
+context_id = "{cid}"
+role = "facilitator"
+[[group_roles]]
+group = "engineering"
+context_id = "{second}"
+role = "observer"
 [keys]
 key1 = {{ n = "{encode(bytes.fromhex(n))}", e = "AQAB" }}
 [bindings]
@@ -59,7 +71,7 @@ reader = "{reader['grant']['session_id']}"
     def issue(subject="human", group="staff", lifetime=300):
         now = int(time.time())
         claims = {"iss": "https://login.example.org/team", "aud": "urn:comitia:test",
-                  "sub": subject, "groups": [group], "iat": now, "exp": now + lifetime}
+                  "sub": subject, "groups": group if isinstance(group, list) else [group], "iat": now, "exp": now + lifetime}
         header = {"alg": "RS256", "kid": "key1", "typ": "at+jwt"}
         data = ".".join(encode(json.dumps(v).encode()) for v in (header, claims))
         sig = openssl("dgst", "-sha256", "-sign", "private.pem", data=data.encode())
@@ -95,11 +107,53 @@ reader = "{reader['grant']['session_id']}"
         post(token, "messages/replay", context_id=cid, error="forbidden")
         post(admin, "sessions/revoke", session_id=reader["grant"]["session_id"])
         post(read, "contexts/list", error="unauthenticated")
+        # A group account may switch rights without gaining a permanent grant.
+        view = issue("new-person", ["staff", "reviewers"])
+        lead = issue("new-person", ["staff", "reviewers", "leads"])
+        engineering = issue("new-person", ["staff", "engineering"])
+        post(issue("new-person", ["leads"]), "contexts/list", error="unauthenticated")
+        with serve(binary, home, db) as other, ThreadPoolExecutor(max_workers=8) as pool:
+            def access(i):
+                return (server if i % 2 else other).post(
+                    view, "contexts/access", context_id=cid)
+            accounts = list(pool.map(access, range(8)))
+            user = accounts[0]["session_id"]
+            check(all(a["session_id"] == user and a["group_role"] == "observer"
+                      and not a["can_post"] for a in accounts), "concurrent provisioning")
+            post(lead, "users/list", error="forbidden")
+            directory = post(admin, "users/list")["users"]
+            check(len(directory) == 1 and directory[0]["session_id"] == user
+                  and directory[0]["subject"] == "new-person", "directory")
+            post(admin, "sessions/mint", principal_id=directory[0]["principal_id"],
+                 ttl_seconds=300, error="forbidden")
+            post(admin, "contexts/assign", context_id=second, session_id=user,
+                 role="facilitator", ttl_seconds=300, error="forbidden")
+            post(lead, "tasks/create", context_id=cid, task={"title": "no"}, error="forbidden")
+            post(lead, "messages/append", context_id=cid,
+                 message={"body": "no", "dedupe_key": "no", "agent_instance": {"id": "test"}},
+                 error="forbidden")
+            message = {"body": "Please verify.", "dedupe_key": "group-note"}
+            post(lead, "messages/append", context_id=cid, message=message)
+            post(view, "messages/append", context_id=cid, message=message, error="forbidden")
+            post(engineering, "messages/replay", context_id=cid, error="forbidden")
+            post(view, "contexts/get", context_id=second, error="forbidden")
+            check([c["id"] for c in post(engineering, "contexts/list")["contexts"]] == [second],
+                  "stale group exposed another conversation")
+            check(user in [p["session_id"] for p in post(admin, "participants/list", context_id=cid)
+                           ["participants"]], "group participant")
+            post(admin, "messages/append", context_id=cid,
+                 message={"body": "Confirmed", "dedupe_key": "reply", "recipient_session_ids":[user]})
+            post(admin, "sessions/revoke", session_id=user)
+            other.post(lead, "contexts/list", error="unauthenticated")
+        post(issue("new-person", ["staff", "leads"]), "contexts/list", error="unauthenticated")
+        check(post(admin, "users/list")["users"][0]["revoked_at"], "revocation tombstone")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--postgres-url-file", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home:
-        exercise(parser.parse_args().binary.resolve(), home)
+        exercise(args.binary.resolve(), home, args.postgres_url_file)
     print("Signed access tokens, revocation during wait, presence and audit checks passed")

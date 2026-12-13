@@ -209,6 +209,12 @@ pub(super) async fn list(db: &mut Db, a: &Actor, req: List) -> Result<Value> {
     let n = limit(&req.after_id, req.limit)?;
     let mut cursor = req.after_id;
     let mut contexts = Vec::new();
+    if let Some(roles) = &a.groups {
+        for cid in roles.keys().filter(|cid| *cid > &cursor).take(n) {
+            contexts.push(metadata(db, cid).await?);
+        }
+        return Ok(json!({"contexts":contexts}));
+    }
     while contexts.len() < n {
         let rows=db.rows(
             "SELECT DISTINCT context_id FROM grants WHERE session_id=$1 AND context_id>$2 ORDER BY context_id LIMIT 100",
@@ -286,14 +292,18 @@ pub(super) async fn participants(db: &mut Db, a: &Actor, req: Participants) -> R
                 "SELECT DISTINCT s.id,p.id,p.name,s.expires_at FROM grants g
              JOIN sessions s ON s.id=g.session_id JOIN principals p ON p.id=s.principal_id
              WHERE g.context_id=$1 AND g.session_id>$2 AND s.revoked_at IS NULL
-             ORDER BY s.id LIMIT 100",
-                &[cid, &cursor],
+             UNION SELECT s.id,p.id,p.name,f.expires_at FROM federated_presence f
+             JOIN sessions s ON s.id=f.session_id JOIN principals p ON p.id=s.principal_id
+             WHERE f.context_id=$1 AND f.session_id>$2 AND s.revoked_at IS NULL
+             AND f.expires_at>ts($3) AND s.expires_at>ts($3)
+             ORDER BY 1 LIMIT 100",
+                &[cid, &cursor, &timestamp(db.now)],
             )
             .await?;
         let last = rows.len() < 100;
         for row in rows {
             cursor = row.text(0)?;
-            if !has_direct(db, &cursor, cid, READ).await? {
+            if !addressable(db, &cursor, cid, READ).await? {
                 continue;
             }
             if participants.len() == n {

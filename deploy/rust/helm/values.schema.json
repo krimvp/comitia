@@ -5,9 +5,82 @@
   "required": [
     "image", "proxyImage", "runtimeSecret", "tlsSecret", "databaseCA", "identityPolicy",
     "databaseCIDRs", "databasePort", "collectorHost", "collectorPort", "collectorCIDRs",
-    "maintenance", "imagePullSecrets", "postgresql"
+    "maintenance", "imagePullSecrets", "postgresql", "replicaCount", "secretRevision",
+    "reloader", "resources", "proxyResources", "proxyLimits", "identityCIDRs", "identityPort",
+    "ingress", "networkPolicy", "backup"
   ],
   "properties": {
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "schedule", "host", "database", "secret", "claim", "deadlineSeconds"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "schedule": {"type": "string", "maxLength": 128, "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$"},
+        "host": {"$ref": "#/definitions/optionalName"},
+        "database": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,63}$"},
+        "secret": {"$ref": "#/definitions/optionalName"},
+        "claim": {"$ref": "#/definitions/optionalName"},
+        "deadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 86400}
+      }
+    },
+    "replicaCount": {"type": "integer", "minimum": 1, "maximum": 100},
+    "secretRevision": {"type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]*$"},
+    "reloader": {"type": "boolean"},
+    "resources": {"$ref": "#/definitions/resources"},
+    "proxyResources": {"$ref": "#/definitions/resources"},
+    "proxyLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["concurrentRequests", "requestsPerSecond", "burst"],
+      "properties": {
+        "concurrentRequests": {"type": "integer", "minimum": 1, "maximum": 512},
+        "requestsPerSecond": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "burst": {"type": "integer", "minimum": 1, "maximum": 100000}
+      }
+    },
+    "identityCIDRs": {"$ref": "#/definitions/cidrs"},
+    "identityPort": {"$ref": "#/definitions/port"},
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["additionalClients", "dnsNamespace", "dnsPodLabels", "dnsCIDRs"],
+      "properties": {
+        "additionalClients": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace", "podLabels"],
+            "properties": {
+              "namespace": {"$ref": "#/definitions/namespace"},
+              "podLabels": {"allOf": [{"$ref": "#/definitions/labels"}, {"minProperties": 1}]}
+            }
+          }
+        },
+        "dnsNamespace": {"$ref": "#/definitions/namespace"},
+        "dnsPodLabels": {"allOf": [{"$ref": "#/definitions/labels"}, {"minProperties": 1}]},
+        "dnsCIDRs": {"$ref": "#/definitions/cidrs"}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "host", "className", "tlsSecret", "entryPoint", "clusterIssuer",
+                   "serviceCASecret", "controllerNamespace", "controllerPodLabels"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"$ref": "#/definitions/optionalName"},
+        "host": {"$ref": "#/definitions/optionalName"},
+        "tlsSecret": {"$ref": "#/definitions/optionalName"},
+        "entryPoint": {"type": "string", "pattern": "^[a-zA-Z0-9_-]+$"},
+        "clusterIssuer": {"$ref": "#/definitions/optionalName"},
+        "serviceCASecret": {"$ref": "#/definitions/optionalName"},
+        "controllerNamespace": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/namespace"}]},
+        "controllerPodLabels": {"$ref": "#/definitions/labels"}
+      }
+    },
     "image": {"$ref": "#/definitions/image"},
     "proxyImage": {"$ref": "#/definitions/image"},
     "runtimeSecret": {"$ref": "#/definitions/secret"},
@@ -51,6 +124,32 @@
     }
   },
   "definitions": {
+    "optionalName": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/secret"}]},
+    "namespace": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+    "labels": {
+      "type": "object",
+      "propertyNames": {"maxLength": 317, "pattern": "^([a-z0-9]([a-z0-9.-]*[a-z0-9])?/)?[a-zA-Z0-9]([a-zA-Z0-9._-]{0,61}[a-zA-Z0-9])?$"},
+      "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$"}
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"$ref": "#/definitions/quantities"},
+        "limits": {"$ref": "#/definitions/quantities"}
+      }
+    },
+    "quantities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[1-9][0-9]*m?$"}]},
+        "memory": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$"}
+      }
+    },
+    "cidrs": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/cidr"}},
     "image": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"
@@ -58,7 +157,7 @@
     "secret": {
       "type": "string",
       "maxLength": 253,
-      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
     },
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "cidr": {

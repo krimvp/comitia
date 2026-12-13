@@ -85,7 +85,10 @@ jobs:
             https://get.helm.sh/helm-v3.18.6-linux-amd64.tar.gz
           echo '3f43c0aa57243852dd542493a0f54f1396c0bc8ec7296bbb2c01e802010819ce  helm.tgz' | sha256sum -c -
           tar -xzf helm.tgz linux-amd64/helm
-          PATH="$RUNNER_TEMP/linux-amd64:$PATH" bash "$GITHUB_WORKSPACE/deploy/rust/helm/test.sh"
+          export PATH="$RUNNER_TEMP/linux-amd64:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          bash deploy/rust/helm/test.sh
+          python3 deploy/rust/test_oci.py
       - name: Validate Terraform and render the chart without a cluster
         run: |
           mkdir -p "$RUNNER_TEMP/terraform"
@@ -116,6 +119,7 @@ jobs:
           )
           export LD_LIBRARY_PATH="$pg/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
           python3 crates/comitia-postgres/test_postgres.py --pg-bin "$pg/usr/lib/postgresql/16/bin"
+          python3 deploy/rust/test_upgrade.py --pg-bin "$pg/usr/lib/postgresql/16/bin" --binary target/debug/comitia-rs
 
       - name: Build and verify release binaries
         run: |

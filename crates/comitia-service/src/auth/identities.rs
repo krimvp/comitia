@@ -20,6 +20,18 @@ pub(super) async fn access(db: &mut Db, a: &Actor, req: Access) -> Result<Value>
     if sid != &a.sid {
         a.require_admin()?;
     }
+    if let Some(roles) = &a.groups {
+        let role = match roles.get(cid) {
+            Some(&FACILITATOR) => "facilitator",
+            Some(_) => "observer",
+            None => "inherited",
+        };
+        let can_post = role == "facilitator" && archived_at(db, cid).await?.is_none();
+        return Ok(
+            json!({"session_id":sid,"admin":false,"can_post":can_post,"grants":[],
+                         "group_role":role,"expires_at":timestamp(a.expires)}),
+        );
+    }
     let grants = direct(db, sid, cid).await?;
     let can_post = archived_at(db, cid).await?.is_none()
         && grants
@@ -177,6 +189,17 @@ pub(super) async fn mint(db: &mut Db, a: &Actor, req: Mint) -> Result<Value> {
         .is_none()
     {
         return Err(Error::NotFound);
+    }
+    if db
+        .one(
+            "SELECT 1 FROM federated_users u JOIN sessions s ON u.session_id=s.id
+               WHERE s.principal_id=$1",
+            &[&pid],
+        )
+        .await?
+        .is_some()
+    {
+        return Err(Error::Forbidden);
     }
     let (sid, raw) = session(db, &pid, "", expires).await?;
     Ok(json!({"credential":credential(db,&sid,&pid,"",expires,raw)}))

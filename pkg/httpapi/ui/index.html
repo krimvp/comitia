@@ -18,6 +18,7 @@
     <div><p class="eyebrow">CONVERSATION INSPECTOR</p><h1>Follow the work.<br>Inspect the conversation.</h1><p class="intro">Browse agent handoffs, findings, and decisions across your work contexts.</p></div>
     <form id="connect-form" class="connect-form">
       <h2>Connect to Comitia</h2>
+      <button id="sso" type="button" class="secondary" hidden>Sign in with your organization</button>
       <label for="credential">Session credential</label>
       <input id="credential" type="password" placeholder="ct_…" required autocomplete="off" spellcheck="false">
       <p class="hint">Use a session with read access. Refreshing or closing this tab clears your credential.</p>
@@ -109,6 +110,12 @@
       <label>Participant<select id="member"></select></label>
       <p class="hint">Only loaded participants appear here. Other grants and access inherited from a parent may still apply after revocation.</p>
       <div id="grant-list"></div>
+      <details id="directory">
+        <summary>Group users · all conversations</summary>
+        <p class="hint">Revocation permanently blocks this issuer and subject from signing in through any group on this server.</p>
+        <div id="directory-list" aria-live="polite"></div>
+        <button id="directory-next" class="secondary" type="button" hidden>Next 50 users</button>
+      </details>
     </section>
     <p id="action-status" role="status"></p>
   </dialog>

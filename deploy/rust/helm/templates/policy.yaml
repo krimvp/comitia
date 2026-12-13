@@ -12,32 +12,24 @@ spec:
         - podSelector:
             matchLabels:
               comitia-access: {{ .Release.Name | quote }}
+        {{- range .Values.networkPolicy.additionalClients }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+            matchLabels: {{ .podLabels | toJson }}
+        {{- end }}
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.ingress.controllerNamespace | quote }}
+          podSelector:
+            matchLabels: {{ .Values.ingress.controllerPodLabels | toJson }}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 8443}
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
-    - to:
-        {{- if .Values.postgresql.enabled }}
-        - podSelector:
-            matchLabels:
-              {{- include "comitia.pgLabels" . | nindent 14 }}
-        {{- else }}
-        {{- range .Values.databaseCIDRs }}
-        - ipBlock:
-            cidr: {{ . | quote }}
-        {{- end }}
-        {{- end }}
-      ports:
-        - {protocol: TCP, port: {{ int .Values.databasePort }}}
+    {{- include "comitia.storageEgress" . | nindent 4 }}
     {{- if .Values.collectorHost }}
     - to:
         {{- range .Values.collectorCIDRs }}
@@ -46,4 +38,13 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ int .Values.collectorPort }}}
+    {{- end }}
+    {{- if .Values.identityCIDRs }}
+    - to:
+        {{- range .Values.identityCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ int .Values.identityPort }}}
     {{- end }}

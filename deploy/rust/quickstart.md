@@ -39,7 +39,7 @@ them, use the same names in every command and plan.
 | Storage | The default claim is 10 GiB. Set `--storage-class NAME` and `--storage 20Gi` to change it. |
 | Registry | Repeat `--pull-secret NAME` for existing pull Secrets. |
 | HTTPS | Use the generated test certificate or pass `--tls-secret NAME`. |
-| Identity | Use Comitia sessions or supply `--identity-policy PATH` for [federation](../../crates/comitia-identity/README.md). |
+| Identity | Use Comitia sessions or supply `--identity-policy PATH` for [federation](../../crates/comitia-identity/README.md). For browser sign-in, repeat `--identity-cidr CIDR` for provider addresses. Set `--identity-port` if the provider uses a port other than 443. |
 | Telemetry | Read structured logs on stderr. Add a [collector](helm/README.md#traffic-and-telemetry) to both values files for traces and metrics. |
 
 ## Install with Helm

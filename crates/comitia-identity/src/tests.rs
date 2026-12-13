@@ -281,3 +281,88 @@ fn refuse_untrusted_policy_files() {
     std::fs::set_permissions(f.path(), std::fs::Permissions::from_mode(0o660)).unwrap();
     assert!(Verifier::load(f.path()).is_err());
 }
+
+#[tokio::test]
+async fn roles_follow_signed_groups_and_explicit_bindings_take_priority() {
+    let rules = format!(
+        r#"
+[[group_roles]]
+group = "operators"
+context_id = "{SID}"
+role = "observer"
+[[group_roles]]
+group = "operations"
+context_id = "{SID}"
+role = "facilitator"
+"#
+    );
+    let source = policy() + &rules;
+    let v = Verifier::load(file(&source).path()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut body = claims(now);
+    let bound = v
+        .verify_identity(&sign(header(), body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(bound.session_id.as_deref(), Some(SID));
+    assert!(bound.roles.is_empty());
+    body["sub"] = json!("new-user");
+    let token = sign(header(), body.clone());
+    let login = v.verify_identity(&token).await.unwrap();
+    assert!(login.session_id.is_none());
+    assert_eq!(login.subject, "new-user");
+    assert_eq!(login.roles, vec![(SID.into(), "facilitator".into())]);
+    assert!(v.verify_with_expiry(&token).is_none());
+    body["groups"] = json!(["operators"]);
+    let reduced = v
+        .verify_identity(&sign(header(), body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reduced.roles, vec![(SID.into(), "observer".into())]);
+    body["groups"] = json!(["operations"]);
+    assert!(v.verify_identity(&sign(header(), body)).await.is_none());
+    let group_only = policy().split("[bindings]").next().unwrap().to_string() + &rules;
+    assert!(Verifier::load(file(&group_only).path()).is_ok());
+    for invalid in [
+        rules.replace("observer", "admin"),
+        rules.replace(SID, "not-an-id"),
+        rules.replace("operations", "operators"),
+        rules.replace("operators", ""),
+    ] {
+        assert!(Verifier::load(file(&(policy() + &invalid)).path()).is_err());
+    }
+}
+
+#[tokio::test]
+async fn browser_policy_requires_https_and_exactly_one_key_source() {
+    let mut browser = format!(
+        r#"issuer = "{ISS}"
+audience = "{AUD}"
+[bindings]
+"user:alice" = "{SID}"
+[browser]
+client_id = "inspector"
+redirect_uri = "https://app.example.org/ui/"
+scope = "read write"
+"#
+    );
+    assert!(Verifier::load(file(&browser).path()).is_ok());
+    for invalid in [
+        browser.replace("https://app", "http://app"),
+        browser.replace("/ui/", "/ui/?foo"),
+        browser.replace("/ui/", "/ui/login"),
+        browser.replace("read write", "offline_access"),
+        browser.replace("inspector", ""),
+        browser.clone() + "client_secret = 'secret'\n",
+    ] {
+        assert!(Verifier::load(file(&invalid).path()).is_err());
+    }
+    browser.push_str(&format!(
+        "[keys]\nkey = {{ n = \"{}\", e = \"AQAB\" }}\n",
+        KEY.n
+    ));
+    assert!(Verifier::load(file(&browser).path()).is_err());
+}

@@ -34,6 +34,8 @@ The daemon listens on loopback. A proxy on the same host or in the same pod hand
 
 SQLite suits one local service. PostgreSQL lets the operator give the migration tool and the running service different rights. Both stores use SQLx transactions and keep a record of applied migrations.
 
+PostgreSQL serializes writes across replicas with a transaction advisory lock. Extra replicas can serve reads during pod loss. Schedule migrations separately from service startup.
+
 A missing, changed or incomplete migration can block startup. Rehearse [upgrades](../deploy/rust/README.md) on a restored copy and retain the prior release.
 
 ## Integration contracts

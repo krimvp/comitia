@@ -116,6 +116,10 @@ impl Telemetry {
         let resource = Resource::builder_empty()
             .with_service_name(service)
             .with_attribute(KeyValue::new("service.version", env!("CARGO_PKG_VERSION")))
+            .with_attribute(KeyValue::new(
+                "service.instance.id",
+                format!("{:032x}", rand::random::<u128>()),
+            ))
             .build();
         let http = Client::builder()
             .no_proxy()

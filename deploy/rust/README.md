@@ -7,6 +7,8 @@ and its data intact.
 | Where you want to run it | Start here |
 | --- | --- |
 | Local machine with SQLite | [Try the demo](../../docs/USING-COMITIA.md#isolated-demo) |
+| Enterprise rollout | [Stage the service and test recovery](enterprise.md) |
+| Kubernetes with a signed release | [Verify the package and render the chart](#install-a-signed-release) |
 | Kubernetes with a test database | [Install the PostgreSQL pilot](quickstart.md) |
 | Kubernetes with your own PostgreSQL | [Helm](helm/README.md) or [Terraform](terraform/README.md) |
 | Linux host with PostgreSQL | [Stage a release](#signed-distribution-rehearsal), then choose [systemd](#linux-systemd) or [Docker](#docker) |
@@ -14,6 +16,65 @@ and its data intact.
 The daemon listens on loopback. Put an HTTPS proxy on the same host or in
 the same pod. Restrict access, protect logs and keep tokens out of URLs and
 command arguments. Run commands from the repository root.
+
+## Install a signed release
+
+Use the [release helper](oci.py) from a trusted checkout, Python 3.11+, Helm 3
+and OpenSSL 3. Get the approved commit hash and public key independently.
+Extract the release artifact into a new private directory. Set `revision` to
+the full hash, `dist` to the directory and `key` to the trusted public key.
+
+```sh
+python3 deploy/rust/oci.py verify --revision "$revision" --directory "$dist" --trusted-key "$key"
+```
+
+Verification checks the signed registry digests, packaged chart, Linux client
+and dependency inventory. Use `$dist/client` as the [staging bundle](#stage-and-verify).
+For Terraform, copy the verified image reference to your values and use the
+chart from the approved commit.
+
+For Helm with external PostgreSQL, [prepare the database, Secrets and
+values](helm/README.md#prepare-a-release). Set `context` to the cluster
+context. The default release is `pilot` in `coordination`. The service
+certificate must cover `pilot-comitia.coordination.svc` for these defaults.
+
+```sh
+python3 deploy/rust/oci.py install --revision "$revision" --directory "$dist" \
+  --trusted-key "$key" --values pilot.yaml --context "$context"
+```
+
+This renders locally. It uses the verified chart and overrides the application
+image with the signed digest. Review settings for the proxy and other images
+separately. Add `--apply` to install or upgrade. Complete the [database
+steps](#upgrades-and-recovery) first. Then [verify access](helm/README.md#verify-access).
+
+## Publish a release
+
+The [manual workflow](../../.github/workflows/release.yml) checks CI for the
+requested main commit and runs the release rehearsal on a fresh Linux x86-64
+runner. Protect the [release environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+with a main branch rule and required reviewers. Store a dedicated PEM signing
+key in its `COMITIA_RELEASE_KEY` secret. Allow the workflow to publish both
+[GHCR packages](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+Choose **Signed OCI release** in Actions. Select main and enter the reviewed
+commit hash. Use fresh versions for every release. The job publishes the
+image to `ghcr.io/OWNER/REPOSITORY` and the [OCI chart](https://helm.sh/docs/topics/registries/)
+under `charts/comitia`. It reads both back before signing their digests in
+`release.json`. The detached OpenSSL signature travels with the release artifact.
+Archive the artifact before its 30-day expiry. Ignore unsigned partial uploads.
+
+For a private registry, use a clean, trusted Linux checkout. Run the
+[release checks](#release-checks) first. Log Docker and Helm into the intended
+registry. Set `repository` to the registry and image path without a tag.
+
+```sh
+python3 deploy/rust/oci.py package --repository "$repository" \
+  --signing-key /secure/release.pem --directory /secure/new-release
+```
+
+This builds locally and signs the client. Add `--publish` to a new run with
+a fresh output directory to push, verify and sign the complete release.
 
 ## Release checks
 
@@ -78,7 +139,7 @@ Set these shell variables for the commands below.
 
 ```sh
 root=/opt/comitia
-version=0.1.0-alpha.6
+version=0.1.0-alpha.7
 key=/etc/comitia/release-public.pem
 ```
 
@@ -192,3 +253,38 @@ choose [Helm](helm/README.md) or [Terraform](terraform/README.md).
    configuration. If it cannot verify the schema, restore a compatible backup
    into a separate database. Reconcile later writes before switching. Never
    edit the migration ledger to force a downgrade.
+
+### Upgrade external PostgreSQL
+
+The [upgrade helper](upgrade.py) works with a dedicated PostgreSQL database
+and a [signed, staged client](#stage-and-verify). Use the matching trusted
+checkout, Bash, Python 3.11+, OpenSSL, `sha256sum` and PostgreSQL client tools
+for the server's major version. For bundled PostgreSQL, use the
+[pilot helper](quickstart.md#upgrade-and-recover).
+
+1. Stop all clients. In Kubernetes, apply `maintenance: true` and wait for the
+   application pods to exit. Keep clients blocked until verification succeeds.
+2. Create a separate `comitia_backup` login with the [backup permissions](../../crates/comitia-postgres/RECOVERY.md#capture-a-protected-archive).
+   Grant read access directly. Give it no role memberships, elevated
+   attributes or database or schema creation rights.
+3. Set up two private directories with mode `0700`. Use encrypted storage for
+   backups. Put `migrator.url`, `runtime.url` and `backup.url` in the settings
+   directory with mode `0600`. Use the corresponding `comitia_*` login in each
+   [URL](../../crates/comitia-config/README.md#postgresql). All three must use
+   the same DNS host or IPv4 address, port, database, `sslmode=verify-full` and
+   absolute `sslrootcert` path.
+
+Use the staging variables to check the connection, migration history,
+credentials and other sessions. The default makes no database changes.
+
+```sh
+python3 deploy/rust/upgrade.py --root "$root" --version "$version" --trusted-key "$key" \
+  --settings /secure/settings --backups /secure/backups
+```
+
+Add `--apply` to take a backup, read the archive, check its inventory and checksum, migrate,
+refresh runtime and backup grants and run `doctor`. The helper checks for
+other sessions before and after the dump. It cannot stop reconnecting clients.
+Test a restore separately. On failure, leave writers offline and inspect
+`db status`. After success, deploy the matching image or activate the staged
+binary and verify access before reopening traffic.

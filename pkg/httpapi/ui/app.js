@@ -1,3 +1,4 @@
+import {browserLogin} from './login.mjs';
 import {conversationActions} from './actions.mjs';
 import {taskMarker, taskEvent} from './task-outcomes.mjs';
 import {on, renderChildren} from './dom.mjs';
@@ -581,7 +582,11 @@ $('older-matches').addEventListener('click',()=>{const count=filterMessages(stat
 $('newer-matches').addEventListener('click',()=>{const count=filterMessages(state.messages,filters()).length;displayStart=Math.min(Math.max(0,count-200),(displayStart ?? 0)+200);renderMessages();});
 for (const id of ['search','agent-filter','type-filter','task-filter']) $(id).addEventListener(id === 'search' ? 'input' : 'change',()=>{route=null;displayStart=null;renderTasks();renderMessages();});
 window.addEventListener('pagehide',()=>disconnect());
-window.addEventListener('pageshow',event=>{if(event.persisted)connect(savedCredential());});
+if (location.protocol === 'https:') {
+  browserLogin($('sso'), $('connect-error'), value => {
+    if (!connection) return connect(value);
+  });
+}
 
 $('show-map').addEventListener('click',()=>setView('map'));
 $('show-timeline').addEventListener('click',()=>setView('timeline'));

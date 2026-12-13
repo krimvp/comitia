@@ -25,6 +25,11 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "comitia.labels" . | nindent 14 }}
+        {{- if .Values.backup.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "comitia.backupLabels" . | nindent 14 }}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 5432}
   egress: []
@@ -76,6 +81,9 @@ spec:
               hostssl comitia comitia_migrator 127.0.0.1/32 scram-sha-256
               hostssl comitia comitia_migrator ::1/128 scram-sha-256
               hostssl comitia comitia_runtime all scram-sha-256
+              {{- if .Values.backup.enabled }}
+              hostssl comitia comitia_backup all scram-sha-256
+              {{- end }}
               HBA
               exec docker-entrypoint.sh postgres -c hba_file=/tmp/pg_hba.conf \
                 -c ssl=on -c ssl_cert_file=/server/tls.crt -c ssl_key_file=/tmp/server.key

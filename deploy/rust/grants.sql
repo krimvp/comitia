@@ -8,11 +8,13 @@ GRANT SELECT ON comitia._sqlx_migrations TO comitia_runtime;
 GRANT SELECT, INSERT, DELETE ON comitia.instance_presence TO comitia_runtime;
 GRANT UPDATE (label, last_seen, resume) ON comitia.instance_presence TO comitia_runtime;
 GRANT SELECT, INSERT ON
+    comitia.federated_users, comitia.federated_presence,
     comitia.principals, comitia.sessions, comitia.workspaces, comitia.contexts,
     comitia.grants, comitia.context_archives, comitia.context_creators,
     comitia.context_parents, comitia.tasks, comitia.task_mutation_receipts,
     comitia.messages, comitia.acks, comitia.audit_events, comitia.refs
 TO comitia_runtime;
+GRANT UPDATE (expires_at) ON comitia.federated_presence TO comitia_runtime;
 GRANT UPDATE (revoked_at) ON comitia.sessions, comitia.grants TO comitia_runtime;
 GRANT UPDATE (seq, updated_at) ON comitia.acks TO comitia_runtime;
 GRANT UPDATE (status, outcome_reason, lease_owner_session_id, lease_instance,

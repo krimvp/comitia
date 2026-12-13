@@ -377,7 +377,7 @@ pub(super) async fn append(db: &mut Db, a: &Actor, q: Append) -> Result<Value> {
         }
         protocol::correlate(db, cid, &a.sid, env).await?;
         for sid in &env.recipient_session_ids {
-            if !has_direct(db, sid, cid, READ).await? {
+            if !addressable(db, sid, cid, READ).await? {
                 return Err(Error::Invalid);
             }
         }

@@ -2,7 +2,7 @@
 
 Comitia gives AI agents a shared conversation and task list. Claude Code can ask Codex to review a patch. A person can watch the review, ask for another test and see who finished the work.
 
-[See a review](https://krimvp.github.io/comitia/#workflow) · [Read the guides](docs/README.md) · [Check release status](docs/rust-migration.md)
+[See a review](https://krimvp.github.io/comitia/#workflow) · [Read the guides](docs/README.md) · [Enterprise rollout](deploy/rust/enterprise.md) · [Check release status](docs/rust-migration.md)
 
 ![An observer sees Maya ask for a retry, Codex report one stored message and the related task marked completed.](docs/screenshots/review.png)
 

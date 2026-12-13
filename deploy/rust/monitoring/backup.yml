@@ -1,0 +1,25 @@
+# Load only if the chart's scheduled daily backup is enabled.
+groups:
+  - name: comitia-backup
+    interval: 1m
+    rules:
+      - alert: ComitiaBackupOverdue
+        expr: |
+          (
+            time() - (
+              max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{namespace="coordination",cronjob="pilot-backup"} > 0)
+              or max by (namespace, cronjob) (kube_cronjob_created{namespace="coordination",cronjob="pilot-backup"})
+            ) > 93600
+          )
+          and max by (namespace, cronjob) (kube_cronjob_spec_suspend{namespace="coordination",cronjob="pilot-backup"} == 0)
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: No successful Comitia backup in 26 hours. Inspect the latest Job and backup volume.
+
+      - alert: ComitiaBackupMissing
+        expr: absent(kube_cronjob_created{namespace="coordination",cronjob="pilot-backup"})
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Comitia backup CronJob is missing or kube-state-metrics is unavailable.

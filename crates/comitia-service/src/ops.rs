@@ -2,7 +2,7 @@
 //! serialized write transaction until the entire operation has succeeded.
 use crate::{
     Db, Error, Result, Row,
-    auth::{Actor, has_direct, require},
+    auth::{Actor, addressable, has_direct, require},
     decode, hash, id, parse_time, timestamp, token,
 };
 use serde::{Deserialize, Serialize};

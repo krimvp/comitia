@@ -79,3 +79,25 @@ run "bundled_database" {
     error_message = "The internal PostgreSQL path needs a private persistent database and pod selectors."
   }
 }
+
+run "enterprise" {
+  command = plan
+  variables {
+    values_file = "tests/enterprise.yaml"
+  }
+  assert {
+    condition = alltrue([
+      for item in ["kind: Ingress", "kind: ServersTransport", "kind: PodDisruptionBudget",
+        "kind: CronJob", "encrypted-backups", "PGSSLMODE", "pg.example.org",
+        "replicas: 3", "podAntiAffinity:", "maxUnavailable: 0", "maxSurge: 1", "192.0.2.25/32",
+        "192.0.2.53/32", "pilot-comitia.coordination.svc", "comitia-service-ca", "rotation-2",
+        "requests burst=200", "traefik-internal", "secret.reloader.stakater.com/reload"
+      ] : strcontains(data.helm_template.comitia.manifest, item)
+    ])
+    error_message = "The enterprise plan must preserve private ingress, upstream TLS, network controls, rotation and rolling capacity."
+  }
+  assert {
+    condition     = output.ingress_inspector_url == "https://comitia.example.org/ui/" && output.inspector_url == "https://pilot-comitia.coordination.svc/ui/"
+    error_message = "Print both the private entry point and the service URL."
+  }
+}

@@ -1,6 +1,7 @@
 """Install a private single-node PostgreSQL pilot, or stage it for Terraform."""
 import argparse
 from contextlib import contextmanager
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -85,6 +86,16 @@ def prepare(args, kube):
         if not args.identity_policy.is_file():
             raise SystemExit("Supply an existing identity policy file.")
         values["identityPolicy"] = True
+    if args.identity_cidr:
+        if not args.identity_policy:
+            raise SystemExit("Identity egress requires --identity-policy.")
+        try:
+            addresses = [ipaddress.ip_network(v) for v in args.identity_cidr]
+        except ValueError:
+            raise SystemExit("Use network addresses with CIDR prefixes.") from None
+        if any(a.prefixlen == 0 for a in addresses) or not 1 <= args.identity_port <= 65535:
+            raise SystemExit("Restrict identity egress to the provider and a valid port.")
+        values.update(identityCIDRs=[str(a) for a in addresses], identityPort=args.identity_port)
     if run(*kube, "get", "--ignore-not-found", "-o", "name", *existing,
            stdout=subprocess.PIPE).stdout.strip():
         raise SystemExit("Deployment, credentials or retained data already exist. Reuse the original setup.")
@@ -183,6 +194,8 @@ def main():
     parser.add_argument("--storage-class", default="")
     parser.add_argument("--tls-secret")
     parser.add_argument("--identity-policy", type=Path)
+    parser.add_argument("--identity-cidr", action="append", default=[])
+    parser.add_argument("--identity-port", type=int, default=443)
     parser.add_argument("--pull-secret", action="append", default=[])
     args = parser.parse_args()
     args.directory = args.directory.resolve()

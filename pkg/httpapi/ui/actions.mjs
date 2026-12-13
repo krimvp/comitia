@@ -7,6 +7,8 @@ export function conversationActions({request, sync, disconnect, participants}) {
 
   function clearDialog() {
     version++;
+    $('directory').open = false;
+    clearDirectory();
     review++;
     pending = false;
     retry = null;
@@ -171,5 +173,67 @@ export function conversationActions({request, sync, disconnect, participants}) {
       else $('grant-list').textContent = 'Could not load grants.';
     }
   });
+  // The group directory is server-wide. Load a single page only after an
+  // administrator expands the disclosure. Ignore late replies after closing.
+  let page = 0, after = '';
+  function clearDirectory() {
+    page++;
+    after = '';
+    $('directory-list').replaceChildren();
+    $('directory-next').hidden = true;
+  }
+  function showUser(user) {
+    const row = document.createElement('article');
+    for (const [label, value] of [['Subject',user.subject], ['Issuer',user.issuer], ['Session',user.session_id]]) {
+      const field = document.createElement('p');
+      field.textContent = label + ' · ';
+      const item = document.createElement('bdi');
+      item.textContent = value;
+      field.append(item);
+      row.append(field);
+    }
+    const action = document.createElement(user.revoked_at ? 'p' : 'button');
+    action.textContent = user.revoked_at ? 'Revoked' : 'Revoke across all conversations';
+    if (!user.revoked_at) {
+      action.type = 'button';
+      action.className = 'text-button';
+      action.addEventListener('click', () => {
+        if (pending || !access?.admin || !window.confirm(
+          'Permanently block all group sign-ins across this server?\n' +
+          'Session ' + user.session_id + '\nIssuer ' + user.issuer + '\nSubject ' + user.subject)) return;
+        mutate('sessions/revoke', {session_id:user.session_id}, () => {
+          action.disabled = true;
+          action.textContent = 'Revoked';
+          status.textContent = 'Group access revoked across all conversations.';
+          sync();
+        });
+      });
+    }
+    row.append(action);
+    return row;
+  }
+  async function loadUsers() {
+    if (!dialog.open || !$('directory').open || !access?.admin) return;
+    const current = ++page, list = $('directory-list');
+    $('directory-next').hidden = true;
+    list.textContent = 'Loading users…';
+    try {
+      const result = await request('users/list', {limit:50, after_id:after});
+      if (page !== current) return;
+      if (result.users.length) list.replaceChildren(...result.users.map(showUser));
+      else list.textContent = 'No group users have signed in.';
+      after = result.next_after || '';
+      $('directory-next').hidden = !result.has_more;
+    } catch (error) {
+      if (page !== current) return;
+      if (error.status === 401 || error.status === 403) disconnect(error.message);
+      else list.textContent = 'Could not load users. Reopen this section to retry.';
+    }
+  }
+  $('directory').addEventListener('toggle', () => {
+    clearDirectory();
+    if ($('directory').open) loadUsers();
+  });
+  $('directory-next').addEventListener('click',loadUsers);
   return {reset, load};
 }

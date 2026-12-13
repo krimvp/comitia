@@ -28,7 +28,11 @@ cp ../pilot.example.yaml pilot.yaml
 kubectl config get-contexts
 ```
 
-Set the image digest and allowed database addresses in `pilot.yaml`.
+Set the image digest and allowed database addresses in `pilot.yaml`. For
+[private ingress](../helm/README.md#private-ingress), extra replicas,
+identity provider access or custom resource limits, adapt the
+[enterprise example](tests/enterprise.yaml). Replace all test values.
+Install the controller and CRDs before applying an ingress plan.
 
 | Variable | Default |
 | --- | --- |
@@ -65,14 +69,17 @@ terraform plan -detailed-exitcode
 ```
 
 The last command should exit with code 0. Use the printed client label and
-URLs to [verify access](../helm/README.md#verify-access).
+URLs to [verify access](../helm/README.md#verify-access). The optional
+`ingress_inspector_url` points to the gateway. `inspector_url` always points to
+the internal Service.
 
 ## Upgrade or remove
 
 Make all changes through Terraform. Review a new plan each time.
 
 - **Rotate a Secret.** Create the replacement under a new name. Update the
-  values and apply.
+  values and apply. If the Secret name stays the same, update
+  `secretRevision` to trigger new pods or configure [automatic reloads](../helm/README.md#supply-credentials).
 - **Change the schema.** Apply `maintenance: true` first. Wait for the
   application pods to exit. Follow [the upgrade steps](../helm/README.md#upgrade-and-recover).
   After verification, update the image digest, remove maintenance mode and

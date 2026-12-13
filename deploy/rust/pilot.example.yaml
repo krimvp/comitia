@@ -10,3 +10,17 @@ tlsSecret: comitia-tls
 # identityPolicy: true
 # collectorHost: otel.example.org
 # collectorCIDRs: [192.0.2.21/32]
+# External PostgreSQL only. Leave replicaCount at 1 for the bundled pilot.
+# replicaCount: 3
+# secretRevision: "rotation-2"
+# For interactive login also set identityPolicy: true above.
+# identityCIDRs: [192.0.2.25/32]
+# Optional HTTPS entry point for a private Traefik controller.
+# ingress:
+#   enabled: true
+#   className: traefik-internal
+#   host: comitia.example.org
+#   tlsSecret: comitia-edge
+#   serviceCASecret: comitia-service-ca
+#   controllerNamespace: gateways
+#   controllerPodLabels: {app.kubernetes.io/instance: traefik-internal}

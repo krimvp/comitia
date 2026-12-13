@@ -20,7 +20,7 @@ class PilotTests(unittest.TestCase):
         self.args = SimpleNamespace(action="prepare", directory=self.root, release="review",
                                     context="test", namespace="coordination", tls_secret=None,
                                     image="example.org/app@sha256:" + "a" * 64, storage="2Gi",
-                                    storage_class="", identity_policy=None, pull_secret=[])
+                                    storage_class="", identity_policy=None, identity_cidr=[], identity_port=443, pull_secret=[])
 
     def test_prepare_separates_credentials_and_verifies_names(self):
         calls = []
@@ -59,6 +59,16 @@ class PilotTests(unittest.TestCase):
             subprocess.run(["openssl", "verify", "-CAfile", "ca.crt", "-verify_hostname",
                             hostname, "tls.crt"], cwd=self.root / folder,
                            check=True, stdout=subprocess.PIPE)
+
+    def test_identity_egress_requires_policy_and_restricted_network(self):
+        self.args.identity_cidr = ["192.0.2.5/32"]
+        with self.assertRaisesRegex(SystemExit, "identity-policy"):
+            pilot.prepare(self.args, ["kubectl"])
+        self.args.identity_policy = Path(__file__)
+        self.args.identity_cidr = ["0.0.0.0/0"]
+        with self.assertRaisesRegex(SystemExit, "Restrict identity"):
+            pilot.prepare(self.args, ["kubectl"])
+        self.assertFalse(self.root.exists())
 
     def test_preexisting_volume_blocks_fresh_setup(self):
         with patch.object(pilot, "run", return_value=SimpleNamespace(stdout="pvc/data-review-pg-0")):

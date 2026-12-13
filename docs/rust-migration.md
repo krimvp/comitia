@@ -8,11 +8,13 @@ accept the upgrade.
 Version 0.1.0-alpha.5 retired the previous source tree and toolchain.
 `137e635` is the last revision with both implementations.
 
-## Alpha.6 deployment checks
+## Alpha.7 deployment checks
 
-Alpha.6 updates SQLx and bundled SQLite, checks session ancestry, verifies
-runtime grants on PostgreSQL and rejects incomplete restores. An upgrade
-from alpha.5 needs no new schema migration.
+Migration 0006 adds `federated_users` and `federated_presence` to SQLite
+and PostgreSQL. Stop every old replica and back up the store. Run
+`db status` and `db migrate` before restarting. Refresh PostgreSQL runtime
+and backup grants. The [external database helper](../deploy/rust/README.md#upgrade-external-postgresql)
+checks for active clients and applies the upgrade.
 
 1. Rebuild the application, refresh the pinned application and proxy image digests, and run the [release checks](../deploy/rust/README.md#release-checks).
 2. Review dependency and image scans. Track the [Chrono advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) until a replacement passes timestamp, expiry and import tests.
@@ -98,5 +100,5 @@ concurrent writers and ordered replay after restart.
 
 - Measure capacity with representative traffic. Test sustained load, limits, network loss, database failover and restores.
 - Test identity changes, emergency access, tenant boundaries, quotas and retention. Protect independent audit records, encrypt stored data and rotate secrets.
-- Sign images and automate trusted distribution. Keep scan reports for each approved digest. Test the actual cluster. The [Helm chart](../deploy/rust/helm/README.md) runs one application replica.
+- Verify the signed release manifest and keep scan reports for each approved digest. Rehearse [pod loss and recovery](../deploy/rust/enterprise.md) on the intended cluster.
 - Agree on downtime and recovery targets with operators. Start with a small rollout. Compare logs, metrics and access decisions before expanding. Keep rollback available until acceptance.

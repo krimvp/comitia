@@ -1,6 +1,8 @@
-//! Offline verification of explicitly typed RS256 access tokens. A verified
-//! subject identifies a local session only. Authorization remains transactional.
+//! Verify explicitly typed RS256 access tokens. The service authorizes each
+//! request inside its database transaction, after signature and policy checks.
+mod browser;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
+use browser::{Browser, Provider};
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use serde::Deserialize;
 use std::{
@@ -24,8 +26,31 @@ struct Policy {
     audience: String,
     required_group: Option<String>,
     max_token_age_seconds: Option<u64>,
+    #[serde(default)]
     keys: HashMap<String, Key>,
+    #[serde(default)]
     bindings: HashMap<String, String>,
+    #[serde(default)]
+    group_roles: Vec<GroupRole>,
+    browser: Option<Browser>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupRole {
+    group: String,
+    context_id: String,
+    role: String,
+}
+
+pub struct VerifiedIdentity {
+    pub session_id: Option<String>,
+    pub expires: u64,
+    pub issuer: String,
+    pub subject: String,
+    pub groups: Vec<String>,
+    pub roles: Vec<(String, String)>,
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +79,7 @@ enum Audience {
 struct Claims {
     iss: String,
     sub: String,
+    client_id: Option<String>,
     aud: Audience,
     iat: u64,
     exp: u64,
@@ -76,6 +102,8 @@ pub struct Verifier {
     moduli: HashMap<String, Vec<u8>>,
     bindings: HashMap<String, String>,
     sessions: HashSet<String>,
+    group_roles: Vec<GroupRole>,
+    provider: Option<Provider>,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -100,6 +128,38 @@ fn valid_issuer(s: &str) -> bool {
         && url.query().is_none()
         && url.fragment().is_none()
         && (url.as_str() == s || url.as_str().strip_suffix('/') == Some(s))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn modulus(kid: &str, n: &str, e: &str) -> Option<Vec<u8>> {
+    let n = BASE64.decode(n).ok()?;
+    // Unsigned big-endian JWK integers. The supported exponent is 65537.
+    (valid_name(kid)
+        && e == "AQAB"
+        && (256..=1024).contains(&n.len())
+        && n[0] != 0
+        && (n.len() > 256 || n[0] >= 128)
+        && n.last().is_some_and(|b| b & 1 == 1))
+    .then_some(n)
+}
+
+fn token_header(token: &str) -> Option<Header> {
+    if token.len() > TOKEN_LIMIT {
+        return None;
+    }
+    let (signed, _) = token.rsplit_once('.')?;
+    let (header, _) = signed.split_once('.')?;
+    let header: Header = serde_json::from_slice(&BASE64.decode(header).ok()?).ok()?;
+    (header.alg == "RS256"
+        && matches!(header.typ.as_str(), "at+jwt" | "application/at+jwt")
+        && valid_name(&header.kid))
+    .then_some(header)
 }
 
 impl Verifier {
@@ -140,35 +200,31 @@ impl Verifier {
                 .as_ref()
                 .is_some_and(|group| !valid_name(group))
             || !(1..=900).contains(&max_age)
-            || policy.keys.is_empty()
-            || policy.bindings.is_empty()
+            || policy.keys.is_empty() != policy.browser.is_some()
+            || (policy.bindings.is_empty() && policy.group_roles.is_empty())
+            || policy.group_roles.len() > 256
         {
             return Err(INVALID);
         }
+        let provider = policy.browser.map(Provider::new).transpose()?;
         let mut moduli = HashMap::new();
         for (kid, key) in policy.keys {
-            let modulus = BASE64.decode(key.n).map_err(|_| INVALID)?;
-            // Unsigned big-endian JWK integers. The supported exponent is 65537.
-            if !valid_name(&kid)
-                || key.e != "AQAB"
-                || !(256..=1024).contains(&modulus.len())
-                || modulus[0] == 0
-                || (modulus.len() == 256 && modulus[0] < 128)
-                || modulus.last().is_none_or(|b| b & 1 == 0)
+            let n = modulus(&kid, &key.n, &key.e).ok_or("invalid pinned RSA key")?;
+            moduli.insert(kid, n);
+        }
+        let mut rules = HashSet::new();
+        for r in &policy.group_roles {
+            if !valid_name(&r.group)
+                || !valid_id(&r.context_id)
+                || !matches!(r.role.as_str(), "observer" | "facilitator")
+                || !rules.insert((&r.group, &r.context_id))
             {
-                return Err("invalid pinned RSA key");
+                return Err("invalid or duplicate group role");
             }
-            moduli.insert(kid, modulus);
         }
         let mut sessions = HashSet::new();
         for (sub, sid) in &policy.bindings {
-            if !valid_name(sub)
-                || sid.len() != 32
-                || !sid
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || !sessions.insert(sid.clone())
-            {
+            if !valid_name(sub) || !valid_id(sid) || !sessions.insert(sid.clone()) {
                 return Err("invalid or shared identity session binding");
             }
         }
@@ -180,6 +236,8 @@ impl Verifier {
             moduli,
             bindings: policy.bindings,
             sessions,
+            provider,
+            group_roles: policy.group_roles,
         })
     }
 
@@ -201,20 +259,33 @@ impl Verifier {
     }
 
     fn verify_at(&self, token: &str, now: u64) -> Option<(String, u64)> {
-        if token.len() > TOKEN_LIMIT {
-            return None;
-        }
+        let kid = token_header(token)?.kid;
+        let identity = self.signed(token, self.moduli.get(&kid)?, now)?;
+        Some((identity.session_id?, identity.expires))
+    }
+
+    /// Online keys are refreshed before taking a database connection. Static
+    /// policies perform no network access, even if a token has an unknown kid.
+    pub async fn verify_identity(&self, token: &str) -> Option<VerifiedIdentity> {
+        let kid = token_header(token)?.kid;
+        let metadata;
+        let key = if let Some(provider) = &self.provider {
+            metadata = provider.metadata(&self.issuer, Some(&kid)).await?;
+            metadata.keys.get(&kid)?
+        } else {
+            self.moduli.get(&kid)?
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        self.signed(token, key, now)
+    }
+
+    fn signed(&self, token: &str, modulus: &[u8], now: u64) -> Option<VerifiedIdentity> {
         let (signed, signature) = token.rsplit_once('.')?;
-        let (header, payload) = signed.split_once('.')?;
-        let header: Header = serde_json::from_slice(&BASE64.decode(header).ok()?).ok()?;
-        if header.alg != "RS256" || !matches!(header.typ.as_str(), "at+jwt" | "application/at+jwt")
-        {
-            return None;
-        }
+        let (_, payload) = signed.split_once('.')?;
         // No key may be supplied by a token. Authenticate the original compact
         // encoding before interpreting any user, group or expiry claim.
         let key = RsaPublicKeyComponents {
-            n: self.moduli.get(&header.kid)?.as_slice(),
+            n: modulus,
             e: &[1, 0, 1][..],
         };
         key.verify(
@@ -241,7 +312,35 @@ impl Verifier {
         {
             return None;
         }
-        Some((self.bindings.get(&claims.sub)?.clone(), deadline))
+        if !valid_name(&claims.sub) {
+            return None;
+        }
+        let session_id = self.bindings.get(&claims.sub).cloned();
+        let mut roles = std::collections::BTreeMap::new();
+        if session_id.is_none() {
+            for rule in &self.group_roles {
+                if claims.groups.contains(&rule.group) {
+                    let role = roles
+                        .entry(rule.context_id.clone())
+                        .or_insert_with(|| rule.role.clone());
+                    if rule.role == "facilitator" {
+                        role.clone_from(&rule.role);
+                    }
+                }
+            }
+            if roles.is_empty() {
+                return None;
+            }
+        }
+        Some(VerifiedIdentity {
+            session_id,
+            expires: deadline,
+            subject: claims.sub,
+            groups: claims.groups,
+            issuer: claims.iss,
+            roles: roles.into_iter().collect(),
+            client_id: claims.client_id,
+        })
     }
 }
 

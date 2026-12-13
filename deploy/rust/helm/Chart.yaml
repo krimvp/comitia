@@ -1,7 +1,7 @@
 apiVersion: v2
 name: comitia
-description: Comitia Rust rehearsal with PostgreSQL and a loopback TLS gateway
+description: Comitia with PostgreSQL and a private HTTPS endpoint
 type: application
-version: 0.1.0-alpha.8
-appVersion: 0.1.0-alpha.6
+version: 0.1.0-alpha.9
+appVersion: 0.1.0-alpha.7
 kubeVersion: ">=1.25.0-0"

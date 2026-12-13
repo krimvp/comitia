@@ -42,6 +42,10 @@ impl Service {
         self
     }
 
+    pub fn identity(&self) -> Option<&comitia_identity::Verifier> {
+        self.1.as_deref()
+    }
+
     pub async fn ready(&self) -> bool {
         matches!(
             tokio::time::timeout(Duration::from_secs(2), async {
@@ -189,6 +193,7 @@ impl Service {
                 | "tasks/list"
                 | "participants/list"
                 | "instances/list"
+                | "users/list"
                 | "audit/list"
                 | "references/list"
                 | "server_info"
@@ -214,15 +219,26 @@ impl Service {
             Some(
                 self.1
                     .as_ref()
-                    .and_then(|v| v.verify_with_expiry(raw))
+                    .ok_or(Error::Unauthenticated)?
+                    .verify_identity(raw)
+                    .await
                     .ok_or(Error::Unauthenticated)?,
             )
         };
         let mut db = self.0.begin(write).await?;
         let federated = external.is_some();
         let a = match external {
-            Some((sid, deadline)) => {
-                let actor = auth::federated(&mut db, sid, deadline).await?;
+            Some(identity) => {
+                let actor = match auth::directory::login(&mut db, &identity, write).await? {
+                    Some(actor) => actor,
+                    None => {
+                        drop(db);
+                        db = self.0.begin(true).await?;
+                        auth::directory::login(&mut db, &identity, true)
+                            .await?
+                            .ok_or(Error::Unauthenticated)?
+                    }
+                };
                 // Never let an expiring external login mint durable delegated credentials.
                 if route.starts_with("sessions/") || route.starts_with("grants/") {
                     return Err(Error::Forbidden);
@@ -263,7 +279,7 @@ impl Service {
                     "instance_claims","task_mutation_receipts","task_claim_recovery","task_result_fencing",
                     "message_schema_discovery","durable_requests","merge_certificates","wait_messages",
                     "context_tools","grant_tools","build_provenance","replay_filters","strict_recipients",
-                    "storage_status","delegated_sessions","presence","context_references","conversation_roles"
+                    "storage_status","delegated_sessions","presence","context_references","conversation_roles","federated_directory"
                 ]}})
             }
             "instances/list" => presence::list(&mut db, &a, body).await?,

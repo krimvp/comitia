@@ -29,7 +29,7 @@ def exercise(directory, binary, previous):
 
     owner = run("bootstrap", cli=previous or binary, bootstrap=True)
     if previous:
-        assert run("db", "status")["pending"] == 1
+        assert run("db", "status")["pending"] >= 1
         run("db", "verify", fail=-1)
         run("db", "migrate")
         run("db", "verify", cli=previous, fail=-1)
@@ -67,7 +67,7 @@ def exercise(directory, binary, previous):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--previous", type=Path, help="previous alpha.3 binary")
+    parser.add_argument("--previous", type=Path, help="previous binary with pending migrations")
     args = parser.parse_args()
     with TemporaryDirectory() as work:
         exercise(Path(work), args.binary, args.previous)

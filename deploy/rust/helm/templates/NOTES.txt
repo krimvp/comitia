@@ -7,3 +7,7 @@ From an authorized pod in {{ .Release.Namespace }} with label comitia-access={{ 
 Inspector:
   https://{{ include "comitia.name" . }}.{{ .Release.Namespace }}.svc/ui/
 {{- end }}
+{{- if and .Values.ingress.enabled (not .Values.maintenance) }}
+Private ingress: https://{{ .Values.ingress.host }}/ui/
+Verify controller access, upstream TLS and the external certificate before inviting users.
+{{- end }}

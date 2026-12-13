@@ -26,3 +26,48 @@ postgresql:
   storageClass: ""
   # Existing Secret with password, tls.key and tls.crt. Defaults to <release>-pg.
   serverSecret: ""
+# Multiple application pods require external PostgreSQL.
+replicaCount: 1
+# Bump a nonsecret revision after an in-place Secret change.
+secretRevision: ""
+# Optional. Requires an existing Stakater Reloader controller.
+reloader: false
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 1Gi}
+proxyResources:
+  requests: {cpu: 25m, memory: 32Mi}
+  limits: {cpu: 250m, memory: 128Mi}
+proxyLimits:
+  concurrentRequests: 16
+  requestsPerSecond: 30
+  burst: 60
+# HTTPS to the identity provider for discovery, token exchange and key refresh.
+identityCIDRs: []
+identityPort: 443
+networkPolicy:
+  additionalClients: []
+  dnsNamespace: kube-system
+  dnsPodLabels: {k8s-app: kube-dns}
+  # Set explicit ranges instead of selecting DNS pods, e.g. for node-local DNS.
+  dnsCIDRs: []
+# Requires a private Traefik ingress class, its CRDs and a trusted service CA.
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  entryPoint: websecure
+  tlsSecret: ""
+  clusterIssuer: ""
+  serviceCASecret: ""
+  controllerNamespace: ""
+  controllerPodLabels: {}
+# Optional scheduled logical backup. Both the Secret and PVC must exist.
+backup:
+  enabled: false
+  schedule: "15 2 * * *"
+  host: ""
+  database: comitia
+  secret: ""
+  claim: ""
+  deadlineSeconds: 3600

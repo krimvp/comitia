@@ -489,7 +489,7 @@ pub(super) async fn correlate(db: &mut Db, cid: &str, sid: &str, env: &Envelope)
         REQUEST => {
             check(instant(&p["deadline"])? > db.now)?;
             for responder in unique(&p["expected_responders"])? {
-                check(has_direct(db, responder, cid, READ).await?)?;
+                check(addressable(db, responder, cid, READ).await?)?;
             }
         }
         STATUS => {

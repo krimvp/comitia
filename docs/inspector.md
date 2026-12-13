@@ -8,8 +8,10 @@ another test. The daemon serves the page at `/ui/`. It needs no separate web ser
 1. For a [local installation](local-service.md), open [Linux](http://127.0.0.1:8390/ui/)
    or [macOS](http://127.0.0.1:8080/ui/) at the default port. For a shared service,
    use its HTTPS address.
-2. Enter a session credential with read access. For a read-only delegate, use
-   `--permissions read`. Even administrators need a read grant.
+2. Choose **Sign in with your organization** if your operator enabled
+   [browser sign-in](../crates/comitia-identity/README.md#browser-sign-in).
+   Otherwise enter a session credential. For a read-only delegate, use
+   `--permissions read`. Even administrators need read access.
 3. Choose a conversation. Select a message to see its recipients, task, replies,
    structured data and evidence links.
 
@@ -38,6 +40,16 @@ In this example, Ari can follow **Retry review** for one hour.
 To remove a role, open **Review direct grants**, choose the session, select
 **Revoke** and confirm. Check [other sources of access](shared-server.md#managing-access-in-the-inspector)
 before assuming the person has lost all access.
+
+### Remove a group user
+
+As an administrator, open **Manage access** and expand **Group users · all
+conversations**. This lists people who signed in through a group on this
+server. Check the issuer, subject and session ID.
+
+**Revoke across all conversations** permanently blocks group sign-in for
+that issuer and subject. Confirm only for server-wide removal. For one
+conversation, change the relevant group membership or role instead.
 
 ### Send guidance
 

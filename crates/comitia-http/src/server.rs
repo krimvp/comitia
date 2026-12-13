@@ -120,6 +120,49 @@ fn failure(id: &str, (status, code): (StatusCode, &str)) -> Response {
     response
 }
 
+// These are same-origin browser helpers, never bearer API routes. Redirect
+// URIs are policy values, independent of Host or proxy forwarding headers.
+async fn browser_auth(service: &Service, route: &str, req: Request) -> Result<Response, Error> {
+    let identity = service.identity().filter(|v| v.browser_origin().is_some());
+    if route == "auth/options" && req.method() == Method::GET {
+        let Some(identity) = identity else {
+            return Ok(Json(json!({"enabled":false})).into_response());
+        };
+        let Some(options) = identity.browser_options().await else {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        };
+        return Ok(Json(options).into_response());
+    }
+    let identity = identity.ok_or(Error::NotFound)?;
+    if route != "auth/exchange" || req.method() != Method::POST {
+        return Err(Error::NotFound);
+    }
+    if one(req.headers(), "origin") != identity.browser_origin() {
+        return Err(Error::Forbidden);
+    }
+    if !one(req.headers(), "content-type").is_some_and(json_type)
+        || req.headers().contains_key(header::CONTENT_ENCODING)
+    {
+        return Err(Error::Invalid);
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Grant {
+        code: String,
+        verifier: String,
+    }
+    let bytes = timeout(Duration::from_secs(5), to_bytes(req.into_body(), 8192))
+        .await
+        .map_err(|_| Error::Invalid)?
+        .map_err(|_| Error::Invalid)?;
+    let grant: Grant = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+    let token = identity
+        .exchange_code(&grant.code, &grant.verifier)
+        .await
+        .ok_or(Error::Unauthenticated)?;
+    Ok(Json(json!({"access_token":token})).into_response())
+}
+
 async fn process(
     service: &Service,
     route: &str,
@@ -128,6 +171,11 @@ async fn process(
 ) -> Result<Response, Error> {
     if req.uri().query().is_some() {
         return Err(Error::Invalid);
+    }
+    if matches!(route, "auth/options" | "auth/exchange") {
+        return timeout(Duration::from_secs(18), browser_auth(service, route, req))
+            .await
+            .unwrap_or_else(|_| Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()));
     }
     if req.method() == Method::GET && (route == "healthz" || route == "readyz") {
         if route == "readyz"
@@ -214,6 +262,8 @@ pub(super) async fn handle(
     let route = match req.uri().path() {
         _ if asset.is_some() => "inspector",
         "/mcp" => "mcp",
+        "/auth/options" => "auth/options",
+        "/auth/exchange" => "auth/exchange",
         "/healthz" => "healthz",
         "/readyz" => "readyz",
         raw => raw

@@ -1,8 +1,9 @@
 # Run a shared server
 
 Use a separate service and database for each group that needs independent
-administrators. This Rust release is an alpha. Plan for one daemon, downtime
-during schema changes and a [recovery drill](backup-restore.md) before launch.
+administrators. This Rust release is an alpha. Use one daemon for SQLite or the
+bundled pilot. With external PostgreSQL, you can run [multiple replicas](../deploy/rust/enterprise.md).
+Plan downtime for schema changes and a [recovery drill](backup-restore.md) before launch.
 Check the [release criteria](rust-migration.md).
 
 ## Provision and deploy
@@ -66,8 +67,11 @@ in the request. Bind the session to the exact issuer and subject in the
 [token policy](../crates/comitia-identity/README.md). Validate and load the same
 file with `--identity-policy PATH`. Restart after edits.
 
-Keep a separate local administrator. The daemon checks signed tokens offline.
-Revoke the local session to block access immediately.
+For a team, enable [browser sign-in](../crates/comitia-identity/README.md#browser-sign-in)
+and map groups to conversation roles. Comitia registers each member on
+first use. Explicit subject bindings take priority over group roles.
+Keep a separate local administrator. Use the directory to find a member
+and revoke the session to block access immediately.
 
 ## Remote agents
 

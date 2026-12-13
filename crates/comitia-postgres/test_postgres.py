@@ -307,8 +307,8 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(command, ["migrate", "migrate"]))
     assert results[0] == results[1] == command("migrate")
-    assert results[0]["version"] == 5 and results[0]["pending"] == 0
-    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "5"
+    assert results[0]["version"] == 6 and results[0]["pending"] == 0
+    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "6"
     assert sql("SELECT to_regclass('public._sqlx_migrations') IS NULL") == "t"
 
     # Exercise an upgrade with existing grants. Use the actual predecessor
@@ -318,13 +318,14 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
         assert command("migrate", cli=[previous])["version"] == 1
     else:
         sql("""
+            DROP TABLE comitia.federated_presence, comitia.federated_users;
             DROP TABLE comitia.context_parents, comitia.audit_events, comitia.refs, comitia.instance_presence,
                        comitia.messages, comitia.acks, comitia.task_mutation_receipts, comitia.tasks;
             DROP TABLE comitia.context_archives, comitia.context_creators;
             DELETE FROM comitia._sqlx_migrations WHERE version>1;
         """)
     assert command("status") == {
-        "backend": "postgres", "version": 1, "pending": 4, "status": "pending"
+        "backend": "postgres", "version": 1, "pending": 5, "status": "pending"
     }
     command("verify", fail=True)
 
@@ -374,6 +375,30 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
                     "--postgres-url-file", secret], check=True, timeout=120)
     assert int(sql("SELECT count(*) FROM comitia.audit_events")) > 5
 
+    if bindir:
+        # The export login can read the audit trail without general database access.
+        password = secrets.token_hex(24)
+        sql(f"""CREATE ROLE comitia_audit LOGIN PASSWORD '{password}';
+            GRANT CONNECT ON DATABASE postgres TO comitia_audit;
+            GRANT USAGE ON SCHEMA comitia TO comitia_audit;
+            GRANT SELECT ON comitia.audit_events TO comitia_audit;""")
+        service_file = directory / "audit.conf"
+        service_file.write_text(f"[comitia_audit]\nhost=127.0.0.1\nport={port}\ndbname=postgres\n"
+                                f"user=comitia_audit\nsslrootcert={directory}/ca.crt\npassword={password}\n")
+        service_file.chmod(0o600)
+        cmd = ["bash", "deploy/rust/export-audit.sh", directory]
+        env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "PGSERVICEFILE": str(service_file)}
+        path = Path(subprocess.check_output(cmd, env=env, text=True).strip())
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        assert len(events) == int(sql("SELECT count(*) FROM comitia.audit_events"))
+        assert len({e["id"] for e in events}) == len(events)
+        assert not path.stat().st_mode & 0o077
+        assert all(set(e) == {"id", "occurred_at", "session_id", "operation", "context_id",
+                              "subject_id", "authentication"} for e in events)
+        sql("REVOKE SELECT ON comitia.audit_events FROM comitia_audit")
+        assert subprocess.run(cmd, env=env, capture_output=True).returncode
+        assert list(directory.glob("audit-*.ndjson")) == [path]
+
     owner = sql("SELECT id FROM comitia.principals WHERE admin LIMIT 1")
     def recover(role):
         return subprocess.run(
@@ -388,6 +413,9 @@ def exercise(directory, binary, previous, container, port, sql, bindir=None):
     assert recover("migrator") == 6
     assert sql("SELECT count(*) FROM comitia.audit_events WHERE operation='recover-admin'") == "1"
 
+    sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
+    subprocess.run(["python3", "tests/conformance/identity.py", "--binary", binary,
+                    "--postgres-url-file", secret], check=True, timeout=90)
     sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")
     recovery(directory, binary, container, port, sql, bindir, secret)
     sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")

@@ -96,3 +96,11 @@
 #action-status {font-size:14px;color:var(--blue)}
 #grant-list button {margin-left:10px;color:var(--error)}
 #handoff {margin:14px 0;padding:12px 16px;background:var(--selected)}
+
+#sso{width:100%;margin-bottom:20px;padding:12px;color:var(--blue)}
+
+#directory{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+#directory summary{cursor:pointer;font-weight:600}
+#directory-list article{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+#directory-list p{margin:3px 0;font-size:14px}
+#directory-list button{color:var(--error)}

@@ -34,7 +34,7 @@ pub(crate) fn asset(path: &str) -> Option<Asset> {
     assets!(name,
         "text/html; charset=utf-8" => ["index.html"],
         "text/javascript; charset=utf-8" => [
-            "app.js", "actions.mjs", "dom.mjs", "model.mjs", "graph.mjs",
+            "app.js", "login.mjs", "actions.mjs", "dom.mjs", "model.mjs", "graph.mjs",
             "sequence.mjs", "tree.mjs", "presence.mjs", "wire.mjs", "task-outcomes.mjs"
         ],
         "text/css; charset=utf-8" => ["style.css"],

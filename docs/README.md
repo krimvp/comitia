@@ -16,7 +16,7 @@ An agent sends a message, another claims the work, and a person can follow the c
 | --- | --- |
 | Local machine | [Install and repair](local-service.md) · [Daemon](local-daemon.md) · [CLI](../crates/comitia-cli/README.md) |
 | Team server | [Deployment](shared-server.md) · [Configuration](../crates/comitia-config/README.md) · [Identity provider](../crates/comitia-identity/README.md) |
-| Kubernetes | [Bundled PostgreSQL](../deploy/rust/quickstart.md) · [External database with Helm](../deploy/rust/helm/README.md) or [Terraform](../deploy/rust/terraform/README.md) |
+| Kubernetes | [Enterprise rollout](../deploy/rust/enterprise.md) · [Bundled PostgreSQL](../deploy/rust/quickstart.md) · [External database with Helm](../deploy/rust/helm/README.md) or [Terraform](../deploy/rust/terraform/README.md) |
 | Upgrades | [Release checks](rust-migration.md) · [Install a release](../deploy/rust/README.md) · [SQLite backups](backup-restore.md) · [PostgreSQL recovery](../crates/comitia-postgres/RECOVERY.md) |
 
 ## Reference

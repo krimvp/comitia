@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 mod contexts;
+pub(crate) mod directory;
 mod identities;
 pub(crate) use identities::recover;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub struct Actor {
     pub sid: String,
     pub admin: bool,
     pub expires: DateTime<Utc>,
+    groups: Option<BTreeMap<String, i64>>,
     parent_id: Option<String>,
     depth: usize,
 }
@@ -106,6 +108,7 @@ async fn session_actor(db: &mut Db, lookup: Lookup, value: &str) -> Result<Actor
         sid: row.text(0)?,
         admin: row.num(1)? == 1,
         expires,
+        groups: None,
         parent_id: row.optional(4)?,
         depth: row.num(5)? as usize,
     })
@@ -233,6 +236,11 @@ async fn direct(db: &mut Db, sid: &str, cid: &str) -> Result<Vec<Grant>> {
         .collect())
 }
 
+pub async fn addressable(db: &mut Db, sid: &str, cid: &str, permission: i64) -> Result<bool> {
+    Ok(has_direct(db, sid, cid, permission).await?
+        || (permission == READ && directory::addressable(db, sid, cid).await?))
+}
+
 pub async fn has_direct(db: &mut Db, sid: &str, cid: &str, permission: i64) -> Result<bool> {
     Ok(direct(db, sid, cid)
         .await?
@@ -277,7 +285,13 @@ pub async fn require(db: &mut Db, a: &Actor, cid: &str, permission: i64) -> Resu
     let mut context = cid.to_owned();
     let mut seen = HashSet::new();
     while seen.insert(context.clone()) {
-        if has_direct(db, &a.sid, &context, permission).await? {
+        let allowed = match &a.groups {
+            Some(roles) => roles
+                .get(&context)
+                .is_some_and(|mask| mask & permission == permission),
+            None => has_direct(db, &a.sid, &context, permission).await?,
+        };
+        if allowed {
             if permission & !(READ | GRANT) != 0 {
                 active(db, &context).await?;
             }
@@ -328,6 +342,7 @@ pub async fn dispatch(db: &mut Db, a: &Actor, route: &str, body: Value) -> Resul
         "contexts/archive" => contexts::archive(db, a, decode(body)?).await,
         "contexts/access" => identities::access(db, a, decode(body)?).await,
         "contexts/assign" => identities::assign(db, a, decode(body)?).await,
+        "users/list" => directory::list(db, a, decode(body)?).await,
         "principals/create" => identities::create(db, a, decode(body)?).await,
         "sessions/mint" => identities::mint(db, a, decode(body)?).await,
         "sessions/delegate" => identities::delegate(db, a, decode(body)?).await,
@@ -355,6 +370,9 @@ async fn issue(
     expires: DateTime<Utc>,
     parent: &str,
 ) -> Result<Grant> {
+    if directory::managed(db, target).await? {
+        return Err(Error::Forbidden);
+    }
     let grant_id = id();
     db.exec(
         "INSERT INTO grants(id,session_id,context_id,parent_grant_id,issuer_session_id,permissions,expires_at,created_at)

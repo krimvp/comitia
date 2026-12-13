@@ -3,10 +3,23 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "comitia.name" . }}
+  {{- if .Values.reloader }}
+  annotations:
+    secret.reloader.stakater.com/reload: {{ printf "%s,%s" .Values.runtimeSecret .Values.tlsSecret | quote }}
+  {{- end }}
 spec:
-  replicas: {{ ternary 0 1 .Values.maintenance }}
+  replicas: {{ ternary 0 (int .Values.replicaCount) .Values.maintenance }}
+  {{- if gt (int .Values.replicaCount) 1 }}
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- else }}
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "comitia.labels" . | nindent 6 }}
@@ -15,7 +28,10 @@ spec:
       labels:
         {{- include "comitia.labels" . | nindent 8 }}
       annotations:
-        checksum/nginx: {{ .Files.Get "files/nginx.conf" | sha256sum | quote }}
+        checksum/nginx: {{ include "comitia.proxyConfig" . | sha256sum | quote }}
+        {{- with .Values.secretRevision }}
+        comitia.io/secret-revision: {{ . | quote }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "comitia.name" . }}
       automountServiceAccountToken: false
@@ -25,6 +41,17 @@ spec:
         {{- range . }}
         - name: {{ . | quote }}
         {{- end }}
+      {{- end }}
+      {{- if gt (int .Values.replicaCount) 1 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "comitia.labels" . | nindent 20 }}
       {{- end }}
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -91,8 +118,7 @@ spec:
           volumeMounts:
             - {name: runtime, mountPath: /runtime, readOnly: true}
           resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: "1", memory: 1Gi}
+            {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
             httpGet: {scheme: HTTPS, port: 8443, path: /healthz}
             failureThreshold: 30
@@ -121,8 +147,7 @@ spec:
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tmp, mountPath: /tmp}
           resources:
-            requests: {cpu: 25m, memory: 32Mi}
-            limits: {cpu: 250m, memory: 128Mi}
+            {{- toYaml .Values.proxyResources | nindent 12 }}
           livenessProbe:
             httpGet: {scheme: HTTPS, port: https, path: /proxy-healthz}
             timeoutSeconds: 3

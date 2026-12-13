@@ -5,6 +5,7 @@ WITH required(name, mutable) AS (
         ('_sqlx_migrations', ''), ('principals', ''), ('workspaces', ''), ('contexts', ''),
         ('sessions', 'revoked_at'), ('grants', 'revoked_at'), ('context_archives', ''),
         ('context_creators', ''), ('context_parents', ''), ('task_mutation_receipts', ''),
+        ('federated_users', ''), ('federated_presence', 'expires_at'),
         ('messages', ''), ('audit_events', ''), ('refs', ''),
         ('instance_presence', 'label,last_seen,resume'),
         ('acks', 'seq,updated_at'),

@@ -33,6 +33,7 @@ pub(crate) fn route(name: &str) -> Option<&'static str> {
         "contexts/assign",
         "contexts/archive",
         "participants/list",
+        "users/list",
         "principals/create",
         "sessions/mint",
         "sessions/delegate",

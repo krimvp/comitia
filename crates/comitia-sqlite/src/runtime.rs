@@ -258,7 +258,7 @@ mod tests {
             .execute(&mut conn).await.unwrap();
         conn.close().await.unwrap();
         let before = fs::read(&db).unwrap();
-        assert_eq!(native_status(&db, false).await.unwrap()["pending"], 1);
+        assert_eq!(native_status(&db, false).await.unwrap()["pending"], 2);
         assert!(open(&db, false).await.is_err());
         assert_eq!(before, fs::read(&db).unwrap());
         assert_eq!(migrate(&db).await.unwrap()["pending"], 0);

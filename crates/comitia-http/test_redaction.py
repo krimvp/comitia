@@ -99,6 +99,8 @@ def exercise(binary, home):
         raise RuntimeError("expected both signals during daemon shutdown")
     traces = b"".join(signals["/v1/traces"])
     metrics = b"".join(signals["/v1/metrics"])
+    if b"service.instance.id" not in traces or b"service.instance.id" not in metrics:
+        raise RuntimeError("missing replica identity")
     for data in [stdout, log.read_bytes(), traces, metrics]:
         if owner.encode() in data or marker.encode() in data:
             raise RuntimeError("private request data found in diagnostics")

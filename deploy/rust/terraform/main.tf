@@ -68,3 +68,8 @@ output "client_label" {
 output "deployment" {
   value = "${var.release}-comitia"
 }
+
+output "ingress_inspector_url" {
+  description = "Private entry point when the chart configures the ingress."
+  value       = try(local.config.ingress.enabled, false) ? "https://${local.config.ingress.host}/ui/" : null
+}

@@ -317,6 +317,14 @@ async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'s
             .await
             .map_err(|_| SCHEMA)?;
     }
+    if applied >= 6 {
+        conn.execute(
+            "SELECT session_id,issuer,subject FROM comitia.federated_users LIMIT 0;
+            SELECT session_id,context_id,expires_at FROM comitia.federated_presence LIMIT 0",
+        )
+        .await
+        .map_err(|_| SCHEMA)?;
+    }
     let complete: bool = sqlx::query_scalar(include_str!("verify_constraints.sql"))
         .bind(applied as i32)
         .fetch_one(&mut *conn)
