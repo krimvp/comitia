@@ -4,7 +4,7 @@ kind: Deployment
 metadata:
   name: {{ include "comitia.name" . }}
 spec:
-  replicas: 1
+  replicas: {{ ternary 0 1 .Values.maintenance }}
   strategy:
     type: Recreate
   selector:
@@ -20,6 +20,12 @@ spec:
       serviceAccountName: {{ include "comitia.name" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true

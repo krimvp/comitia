@@ -1,0 +1,9 @@
+{{- if .Values.maintenance }}
+Maintenance requested. Confirm all matching pods have exited before database work.
+kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- else }}
+From an authorized pod in {{ .Release.Namespace }} with label comitia-access={{ .Release.Name }}, verify TLS and readiness:
+  https://{{ include "comitia.name" . }}.{{ .Release.Namespace }}.svc/readyz
+Inspector:
+  https://{{ include "comitia.name" . }}.{{ .Release.Namespace }}.svc/ui/
+{{- end }}

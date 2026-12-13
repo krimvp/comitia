@@ -85,6 +85,21 @@ jobs:
           echo '3f43c0aa57243852dd542493a0f54f1396c0bc8ec7296bbb2c01e802010819ce  helm.tgz' | sha256sum -c -
           tar -xzf helm.tgz linux-amd64/helm
           PATH="$RUNNER_TEMP/linux-amd64:$PATH" bash "$GITHUB_WORKSPACE/deploy/rust/helm/test.sh"
+      - name: Validate Terraform and render the chart without a cluster
+        run: |
+          mkdir -p "$RUNNER_TEMP/terraform"
+          cd "$RUNNER_TEMP/terraform"
+          curl --fail --silent --show-error --location --proto '=https' -o terraform.zip \
+            https://releases.hashicorp.com/terraform/1.14.6/terraform_1.14.6_linux_amd64.zip
+          echo '364c6ee08b0cb8fcbb28a115aacb2aa48e88abc56c149170bd65c2f75d98ea8d  terraform.zip' | sha256sum -c -
+          python3 -m zipfile -e terraform.zip .
+          chmod 700 terraform
+          export PATH="$RUNNER_TEMP/terraform:$PATH"
+          cd "$GITHUB_WORKSPACE/deploy/rust/terraform"
+          terraform fmt -check -recursive
+          terraform init -input=false -backend=false -lockfile=readonly
+          terraform validate
+          terraform test
       - name: Exercise a disposable unprivileged PostgreSQL cluster
         run: |
           pg="$RUNNER_TEMP/pg"

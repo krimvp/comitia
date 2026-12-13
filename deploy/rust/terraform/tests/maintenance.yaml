@@ -1,0 +1,8 @@
+image: registry.example.org/comitia@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+databaseCIDRs: [192.0.2.17/32]
+databaseCA: true
+identityPolicy: true
+collectorHost: otel.example.org
+collectorCIDRs: [192.0.2.21/32]
+imagePullSecrets: [registry-read]
+maintenance: true

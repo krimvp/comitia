@@ -14,3 +14,7 @@ databasePort: 5432
 collectorHost: ""
 collectorPort: 4318
 collectorCIDRs: []
+# Names of existing registry credentials in the release namespace.
+imagePullSecrets: []
+# Scale down before offline migrations. No migration runs in this chart.
+maintenance: false

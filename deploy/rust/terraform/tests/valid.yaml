@@ -1,0 +1,4 @@
+image: registry.example.org/comitia@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+databaseCIDRs:
+  - 192.0.2.17/32
+runtimeSecret: comitia-runtime

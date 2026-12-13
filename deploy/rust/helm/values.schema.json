@@ -4,13 +4,20 @@
   "additionalProperties": false,
   "required": [
     "image", "proxyImage", "runtimeSecret", "tlsSecret", "databaseCA", "identityPolicy",
-    "databaseCIDRs", "databasePort", "collectorHost", "collectorPort", "collectorCIDRs"
+    "databaseCIDRs", "databasePort", "collectorHost", "collectorPort", "collectorCIDRs",
+    "maintenance", "imagePullSecrets"
   ],
   "properties": {
     "image": {"$ref": "#/definitions/image"},
     "proxyImage": {"$ref": "#/definitions/image"},
     "runtimeSecret": {"$ref": "#/definitions/secret"},
     "tlsSecret": {"$ref": "#/definitions/secret"},
+    "maintenance": {"type": "boolean"},
+    "imagePullSecrets": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/definitions/secret"}
+    },
     "databaseCA": {"type": "boolean"},
     "identityPolicy": {"type": "boolean"},
     "databaseCIDRs": {

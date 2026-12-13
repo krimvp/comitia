@@ -7,7 +7,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 image="registry.example.org/comitia@sha256:$(printf 'a%.0s' {1..64})"
 flags=(--set "image=$image" --set 'databaseCIDRs[0]=192.0.2.17/32')
-helm lint . --strict "${flags[@]}"
+# Keep the operator example executable after replacing its digest placeholder.
+sed "s|^image: .*|image: $image|" ../pilot.example.yaml >"$scratch/pilot.yaml"
+helm lint . --strict -f "$scratch/pilot.yaml"
 helm template pilot . "${flags[@]}" >"$scratch/default"
 helm template pilot . "${flags[@]}" --set identityPolicy=true --set databaseCA=true \
   --set 'databaseCIDRs[1]=2001:db8::17/128' \
@@ -15,6 +17,11 @@ helm template pilot . "${flags[@]}" --set identityPolicy=true --set databaseCA=t
 assert_render() {
     grep -Fq -- "$2" "$scratch/$1" || { echo "Missing template output $2" >&2; exit 1; }
 }
+helm template pilot . "${flags[@]}" --is-upgrade --set maintenance=true \
+  --set 'imagePullSecrets[0]=registry-read' >"$scratch/paused"
+assert_render paused 'replicas: 0'
+assert_render paused 'name: "registry-read"'
+assert_render default 'replicas: 1'
 assert_render default 'comitia-access: "pilot"'
 assert_render default 'install -m 0400 /source/url /runtime/url'
 assert_render default '127.0.0.1:8390'
@@ -49,6 +56,9 @@ reject() {
 }
 reject
 reject --set "image=$image"
+reject "${flags[@]}" --set-string maintenance=false
+reject "${flags[@]}" --set 'imagePullSecrets[0]=bad/name'
+reject "${flags[@]}" --set 'imagePullSecrets[0]=duplicate' --set 'imagePullSecrets[1]=duplicate'
 reject "${flags[@]}" --set image=comitia:latest
 reject "${flags[@]}" --set proxyImage=nginx:stable
 reject "${flags[@]}" --set 'databaseCIDRs[0]=0.0.0.0/0'

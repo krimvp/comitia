@@ -89,7 +89,9 @@ docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
 
 The mount contains `config.toml`, the runtime URL file and any private CA. Exclude all migrator and owner credentials. For CLI-only use, append `version` or `--config /etc/comitia/config.toml doctor` to the image name.
 
-See the [Kubernetes rehearsal](helm/README.md) for a digest-pinned Helm chart with a TLS sidecar and network policy.
+## Kubernetes
+
+Use [Terraform](terraform/README.md) or [Helm](helm/README.md) to install the same digest-pinned chart on an existing cluster. Start with [pilot.example.yaml](pilot.example.yaml). Both paths use the PostgreSQL deployment above, existing Secrets, a TLS sidecar and a private ClusterIP Service. Choose one release manager per installation.
 
 ## Upgrades and recovery
 

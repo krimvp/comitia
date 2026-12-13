@@ -29,3 +29,15 @@ node_modules/
 
 # Rust workspace
 /target/
+
+# Local Kubernetes settings and Terraform working files
+/pilot.yaml
+/deploy/rust/terraform/*.yaml
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.tfplan.*
+.terraform.tfstate.lock.info

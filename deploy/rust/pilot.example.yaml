@@ -1,0 +1,12 @@
+# Copy outside helm/ and replace the image digest and PostgreSQL address.
+image: registry.example.org/platform/comitia@sha256:REPLACE_WITH_VERIFIED_DIGEST
+databaseCIDRs:
+  - 192.0.2.17/32
+runtimeSecret: comitia-runtime
+tlsSecret: comitia-tls
+# Uncomment when using a private registry, database CA or identity policy.
+# imagePullSecrets: [registry-read]
+# databaseCA: true
+# identityPolicy: true
+# collectorHost: otel.example.org
+# collectorCIDRs: [192.0.2.21/32]
