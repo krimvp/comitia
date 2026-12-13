@@ -182,7 +182,42 @@ def normalized(value):
     return value
 
 
-def scenario(binary, home, database=("--db", "fixture.db"), previous=None):
+def pressure(binary, home, database, owner, context_id):
+    """Use a separate session per writer. All calls keep the standard 10s deadline."""
+    with serve(binary, home, database) as server:
+        post = server.post
+        people = [post(owner, "contexts/assign", context_id=context_id, name=f"writer-{n}",
+                       role="facilitator", ttl_seconds=600) for n in range(12)]
+
+        def worker(n):
+            secret = people[n]["token"]
+            messages = []
+            for i in range(100):
+                msg = {"dedupe_key": str(i), "body": f"{n}-{i}"}
+                result = post(secret, "messages/append", context_id=context_id, message=msg)["message"]
+                messages.append(result)
+                if i % 10 == 0:
+                    retry = post(secret, "messages/append", context_id=context_id, message=msg)
+                    check(retry["message"] == result, "concurrent retry mismatch")
+            return messages
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            writes = [m for batch in pool.map(worker, range(12)) for m in batch]
+        check(len({m["id"] for m in writes}) == 1200, "missing or duplicate messages")
+        for person in people:
+            post(owner, "grants/revoke", grant_id=person["grant"]["id"])
+            post(person["token"], "messages/replay", context_id=context_id, error="forbidden")
+    with serve(binary, home, database) as server:
+        replay = []
+        for _ in range(12):
+            replay.extend(server.post(owner, "messages/replay", context_id=context_id,
+                                      after=len(replay), limit=100)["messages"])
+        check(replay == sorted(writes, key=lambda m: m["sequence"]), "replay after restart")
+        check([m["sequence"] for m in replay] == list(range(1, 1201)), "non-contiguous replay")
+    print("12 writers, 1200 messages, 120 retries, revocation and restart passed")
+
+
+def scenario(binary, home, database=("--db", "fixture.db"), previous=None, stress=False):
     target = database
     if previous:
         database = ["--db", "fixture.db"]
@@ -291,6 +326,11 @@ def scenario(binary, home, database=("--db", "fixture.db"), previous=None):
         post(human, "contexts/get", context_id=one, error="unauthenticated")
         server.cli(human, "replay", "--context-id", one, exit_code=3)
         concurrent_delivery(post, owner, two)
+        if stress:
+            context = {"workspace_id": workspace, "name": "concurrency"}
+            cid = post(owner, "contexts/create", create_context=context)["context"]["id"]
+    if stress:
+        pressure(binary, home, database, owner, cid)
 
 
 if __name__ == "__main__":
@@ -299,13 +339,14 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-url-file", type=Path,
                         help="private URL file for an empty disposable PostgreSQL test DB")
     parser.add_argument("--upgrade-from", type=Path, help="populate with Go and resume using Rust")
+    parser.add_argument("--stress", action="store_true", help="exercise 12 simultaneous sessions")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="comitia-contract-") as home:
             database = (["--postgres-url-file", args.postgres_url_file.resolve(), "--production", "true"]
                         if args.postgres_url_file else ["--db", "native.db" if args.upgrade_from else "fixture.db"])
             previous = args.upgrade_from.resolve(strict=True) if args.upgrade_from else None
-            scenario(args.binary.resolve(strict=True), home, database, previous)
+            scenario(args.binary.resolve(strict=True), home, database, previous, args.stress)
     except Exception as exc:
         # Never print a server-supplied value, diagnostic, response or traceback.
         reason = str(exc) if isinstance(exc, AssertionError) else type(exc).__name__

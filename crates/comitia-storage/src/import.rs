@@ -27,9 +27,9 @@ pub async fn import_sqlite(
                 .unwrap_or(Path::new("."));
             let temp = tempfile::tempdir_in(parent).map_err(|_| PUBLISH)?;
             let file = temp.path().join("import.db");
-            let store = Store::Local(comitia_sqlite::open(&file, true).await?);
+            let store = Store::Local(comitia_sqlite::open(&file, true).await?, Default::default());
             let report = copy(&mut snapshot, &store).await.map_err(|_| FAILED)?;
-            if let Store::Local(pool) = store {
+            if let Store::Local(pool, _) = store {
                 pool.close().await
             }
             // The recovery path enforces private directories, sidecar exclusion,

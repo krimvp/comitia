@@ -4,6 +4,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use comitia_config::{Config, Database};
 use sqlx::{Postgres, Row as _, Sqlite, Transaction, TypeInfo, ValueRef};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow};
+use std::sync::Arc;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -42,7 +44,7 @@ pub fn parse_time(s: &str) -> Result<DateTime<Utc>> {
 
 #[derive(Clone)]
 pub enum Store {
-    Local(sqlx::SqlitePool),
+    Local(sqlx::SqlitePool, Arc<Mutex<()>>),
     Remote(sqlx::PgPool),
 }
 enum Tx {
@@ -51,6 +53,7 @@ enum Tx {
 }
 pub struct Db {
     inner: Tx,
+    _writer: Option<OwnedMutexGuard<()>>,
     pub now: DateTime<Utc>,
 }
 
@@ -76,7 +79,10 @@ fn check_history(
 impl Store {
     pub async fn open(cfg: &Config, create: bool) -> std::result::Result<Self, &'static str> {
         match &cfg.database {
-            Database::Sqlite { path } => Ok(Self::Local(comitia_sqlite::open(path, create).await?)),
+            Database::Sqlite { path } => Ok(Self::Local(
+                comitia_sqlite::open(path, create).await?,
+                Default::default(),
+            )),
             Database::Postgres { url_file } => Ok(Self::Remote(
                 comitia_postgres::open(url_file, cfg.production).await?,
             )),
@@ -84,8 +90,15 @@ impl Store {
     }
 
     pub async fn begin(&self, write: bool) -> Result<Db> {
+        // SQLite busy handlers can repeatedly lose the writer race. Queue in
+        // FIFO order before borrowing a connection so readers keep capacity.
+        // BEGIN IMMEDIATE still coordinates with other processes.
+        let writer = match self {
+            Store::Local(_, queue) if write => Some(queue.clone().lock_owned().await),
+            _ => None,
+        };
         let inner = match self {
-            Store::Local(pool) => {
+            Store::Local(pool, _) => {
                 let mut tx = pool
                     .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
                     .await?;
@@ -132,7 +145,11 @@ impl Store {
                 Tx::Remote(tx)
             }
         };
-        Ok(Db { inner, now: now() })
+        Ok(Db {
+            inner,
+            _writer: writer,
+            now: now(),
+        })
     }
 }
 
@@ -249,3 +266,49 @@ impl Db {
 
 mod import;
 pub use import::import_sqlite;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::poll;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn queued_sqlite_writers_keep_read_capacity_and_do_not_overtake() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &Config {
+                database: Database::Sqlite {
+                    path: home.path().join("queue.db"),
+                },
+                production: false,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let current = store.begin(true).await.unwrap();
+        // Poll in a known order without depending on task scheduling.
+        let mut waiters = (0..12)
+            .map(|_| Box::pin(store.begin(true)))
+            .collect::<Vec<_>>();
+        for waiter in &mut waiters {
+            assert!(poll!(waiter.as_mut()).is_pending());
+        }
+        let reader = tokio::time::timeout(Duration::from_secs(2), store.begin(false))
+            .await
+            .unwrap()
+            .unwrap();
+        reader.commit().await.unwrap();
+        drop(waiters.remove(0)); // A disconnected request must give up its turn.
+        current.commit().await.unwrap();
+        assert!(poll!(waiters[1].as_mut()).is_pending());
+        for waiter in waiters {
+            let tx = tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .unwrap()
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+}
