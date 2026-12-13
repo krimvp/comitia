@@ -14,3 +14,5 @@
 !deploy/rust/compose/setup.sh
 !deploy/rust/roles.sql
 !deploy/rust/grants.sql
+!deploy/rust/compose/sso/prepare.sh
+!deploy/rust/compose/sso/realm.json

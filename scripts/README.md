@@ -7,6 +7,7 @@ if you want to try Comitia without installing a service.
 
 | Goal | Command | What it does |
 | --- | --- | --- |
+| [Show sign-in and roles](../deploy/rust/compose/sso/README.md) | `bash scripts/sso-demo.sh` | Starts a local Keycloak demo with three users. |
 | Try a handoff | `bash scripts/demo.sh` | Retries a send after a restart, checks for duplicates and completes a task. Add `--serve` to try the inspector or MCP. |
 | [Refresh the screenshots](../pkg/httpapi/ui-tests/browser/screenshots.mjs) | `bash scripts/check.sh screenshots` | Replaces the five [inspector images](../docs/screenshots/) using a temporary service and fictional messages. |
 | [Install on Linux](../docs/local-service.md#linux) | `python3 scripts/install_linux_service.py` | Sets up a systemd user service and connects local agents. |

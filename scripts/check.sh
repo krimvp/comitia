@@ -41,6 +41,14 @@ case "${1:-core}" in
     python3 deploy/rust/wake/test_wake.py
     python3 deploy/rust/events/test_events.py
     ;;
+  sso)
+    npm ci --prefix pkg/httpapi/ui-tests/browser
+    pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install chromium
+    export COMPOSE_FILE="$PWD/compose.sso.yaml" COMPOSE_PROJECT_NAME="comitia-sso-check-$$"
+    trap 'docker compose down --volumes --rmi local' EXIT
+    docker compose up --build --wait --wait-timeout 180
+    node deploy/rust/compose/sso/check.mjs
+    ;;
   compose)
     python3 deploy/rust/compose/test_compose.py
     ;;
@@ -52,7 +60,7 @@ case "${1:-core}" in
     python3 crates/comitia-postgres/test_postgres.py
     ;;
   *)
-    echo 'Usage: bash scripts/check.sh [docs|core|browser|mcp|compose|storage|screenshots]' >&2
+    echo 'Usage: bash scripts/check.sh [docs|core|browser|mcp|compose|sso|storage|screenshots]' >&2
     exit 2
     ;;
 esac

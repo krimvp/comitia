@@ -10,7 +10,7 @@ In this [sample review](docs/USING-COMITIA.md#first-handoff), the reply tells yo
 
 ## Quickstart
 
-Run `docker compose up --build --wait` for SQLite. [Sign in or start PostgreSQL](deploy/rust/compose/README.md).
+Run `docker compose up --build --wait` for SQLite. [Compose guide](deploy/rust/compose/README.md) · [Try Keycloak SSO](deploy/rust/compose/sso/README.md)
 
 Or paste this into your agent.
 

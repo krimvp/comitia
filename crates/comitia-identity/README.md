@@ -4,6 +4,9 @@ Your provider handles sign-in and multi-factor authentication. Comitia checks
 the signed [access token](https://www.rfc-editor.org/rfc/rfc9068.html#section-2.1)
 and the user's local access on each request. Keep a separate local administrator.
 
+[Try the local Keycloak demo](../../deploy/rust/compose/sso/README.md)
+to see observer, facilitator and denied access before connecting a provider.
+
 ## Browser sign-in
 
 Register a **public** OAuth client with the exact HTTPS callback for your

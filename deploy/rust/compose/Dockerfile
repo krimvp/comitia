@@ -19,6 +19,13 @@ RUN mkdir -m 0700 /runtime && chown 65532:65532 /runtime
 USER 65532:65532
 ENTRYPOINT ["/bin/sh", "/setup/setup.sh"]
 
+# Use the same pinned OpenSSL runtime to initialize the optional SSO trial.
+FROM postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7 AS demo-identity
+COPY deploy/rust/compose/sso/prepare.sh deploy/rust/compose/sso/realm.json /demo/
+RUN mkdir -m 0700 /tls /realm && mkdir -m 0755 /issuer && chown 1000:1000 /issuer /tls /realm
+USER 1000:1000
+ENTRYPOINT ["/bin/sh", "/demo/prepare.sh"]
+
 FROM cgr.dev/chainguard/wolfi-base@sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b
 COPY --from=build --chmod=0555 /comitia-rs /usr/local/bin/comitia-rs
 RUN mkdir -m 0700 /data /runtime && chown 65532:65532 /data /runtime

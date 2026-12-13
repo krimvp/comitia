@@ -26,6 +26,7 @@ if [ ! -e /data/local ]; then
     test -n "$workspace"
     context=$(seed context-create --workspace-id "$workspace" --name Review | get_id)
     test -n "$context"
+    printf '%s\n' "$context" >"$trial/context"
     seed send --context-id "$context" --dedupe-key welcome \
         --body "Welcome to Comitia. Use Manage access to invite a reviewer." >/dev/null
     mv "$trial" /data/local
@@ -35,6 +36,36 @@ fi
 if [ -n "${COMITIA_RS_POSTGRES_URL_FILE:-}" ] && ! cmp -s /runtime/identity /data/local/identity; then
     echo 'Owner volume belongs to a different database. Check the local trial volumes.' >&2
     exit 1
+fi
+
+if [ "${1:-}" = sso ]; then
+    context=$(cat /data/local/context)
+    echo "$context" | grep -Eq '^[0-9a-f]{32}$'
+    ca=$(cat /issuer/ca.crt)
+    cat >/data/local/identity.toml <<POLICY
+issuer = "https://127.0.0.1:8443/realms/comitia"
+audience = "urn:comitia:api"
+max_token_age_seconds = 300
+
+[browser]
+client_id = "inspector"
+redirect_uri = "https://127.0.0.1:8443/ui/"
+scope = "openid"
+issuer_ca_pem = """
+$ca
+"""
+
+[[group_roles]]
+group = "reviewers"
+context_id = "$context"
+role = "observer"
+
+[[group_roles]]
+group = "facilitators"
+context_id = "$context"
+role = "facilitator"
+POLICY
+    exec comitia-rs --identity-policy /data/local/identity.toml serve
 fi
 
 echo 'Open /ui/ and sign in with the owner token stored in /data/local/owner.token.'

@@ -1,0 +1,65 @@
+{
+  "realm": "comitia",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "groups": [{"name": "reviewers"}, {"name": "facilitators"}],
+  "users": [
+    {
+      "username": "alice", "enabled": true,
+      "firstName": "Alice", "lastName": "Reviewer", "email": "alice@example.invalid",
+      "groups": ["/reviewers"],
+      "credentials": [{"type": "password", "value": "@ALICE@", "temporary": false}]
+    },
+    {
+      "username": "bob", "enabled": true,
+      "firstName": "Bob", "lastName": "Facilitator", "email": "bob@example.invalid",
+      "groups": ["/facilitators"],
+      "credentials": [{"type": "password", "value": "@BOB@", "temporary": false}]
+    },
+    {
+      "username": "casey", "enabled": true,
+      "firstName": "Casey", "lastName": "Guest", "email": "casey@example.invalid",
+      "credentials": [{"type": "password", "value": "@CASEY@", "temporary": false}]
+    }
+  ],
+  "clients": [{
+    "clientId": "inspector",
+    "protocol": "openid-connect",
+    "enabled": true,
+    "publicClient": true,
+    "standardFlowEnabled": true,
+    "directAccessGrantsEnabled": false,
+    "implicitFlowEnabled": false,
+    "serviceAccountsEnabled": false,
+    "fullScopeAllowed": false,
+    "redirectUris": ["https://127.0.0.1:8443/ui/"],
+    "attributes": {
+      "pkce.code.challenge.method": "S256",
+      "access.token.header.type.rfc9068": "true",
+      "access.token.signed.response.alg": "RS256"
+    },
+    "defaultClientScopes": ["basic"],
+    "optionalClientScopes": [],
+    "protocolMappers": [
+      {
+        "name": "Comitia audience", "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "config": {"included.custom.audience": "urn:comitia:api", "access.token.claim": "true"}
+      },
+      {
+        "name": "Comitia groups", "protocol": "openid-connect",
+        "protocolMapper": "oidc-group-membership-mapper",
+        "config": {"claim.name": "groups", "full.path": "false", "access.token.claim": "true"}
+      },
+      {
+        "name": "Inspector client", "protocol": "openid-connect",
+        "protocolMapper": "oidc-hardcoded-claim-mapper",
+        "config": {"claim.name": "client_id", "claim.value": "inspector", "jsonType.label": "String", "access.token.claim": "true"}
+      }
+    ]
+  }]
+}
