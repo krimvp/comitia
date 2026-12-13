@@ -184,7 +184,9 @@ pub(super) async fn handle(
     State((service, telemetry)): State<(Service, Telemetry)>,
     req: Request,
 ) -> Response {
+    let asset = crate::inspector::asset(req.uri().path());
     let route = match req.uri().path() {
+        _ if asset.is_some() => "inspector",
         "/healthz" => "healthz",
         "/readyz" => "readyz",
         raw => raw
@@ -199,9 +201,12 @@ pub(super) async fn handle(
     };
     let request = telemetry.start(route, method, rand::random());
     let id = &request.id;
-    let mut response = process(&service, route, req, id)
-        .await
-        .unwrap_or_else(|e| failure(id, classification(e)));
+    let mut response = match asset {
+        Some(asset) if req.uri().query().is_none() => asset.respond(req.method()),
+        _ => process(&service, route, req, id)
+            .await
+            .unwrap_or_else(|e| failure(id, classification(e))),
+    };
     let headers = response.headers_mut();
     headers.insert("x-request-id", id.parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());

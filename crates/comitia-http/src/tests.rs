@@ -199,3 +199,49 @@ async fn mcp_bounds_frames_rejects_bad_ids_and_uses_fixed_session() {
     assert_eq!(out[3]["result"]["structuredContent"]["result"], json!([]));
     assert_eq!(out[4]["error"]["code"], -32602);
 }
+
+#[tokio::test]
+async fn inspector_serves_only_static_assets_under_same_origin_policy() {
+    let app = fixture().await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    for path in [
+        "/",
+        "/ui/",
+        "/ui/app.js",
+        "/actions.mjs",
+        "/style.css",
+        "/ui/OFL.txt",
+    ] {
+        let res = client
+            .get(format!("{}{path}", app.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let headers = res.headers();
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["cache-control"], "no-store");
+        let csp = headers["content-security-policy"].to_str().unwrap();
+        for policy in [
+            "default-src 'none'",
+            "connect-src 'self'",
+            "form-action 'none'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(csp.contains(policy));
+        }
+        assert!(!res.text().await.unwrap().contains(&app.token));
+    }
+    for path in [
+        "/ui/README.md",
+        "/ui/%2E%2E/Cargo.toml",
+        "/ui/app.js?query=ignored",
+    ] {
+        let res = client
+            .get(format!("{}{path}", app.url))
+            .send()
+            .await
+            .unwrap();
+        assert!(!res.status().is_success());
+    }
+}

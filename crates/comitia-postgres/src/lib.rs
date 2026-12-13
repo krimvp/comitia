@@ -9,6 +9,10 @@ use std::path::Path;
 use std::time::Duration;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("../../migrations/postgres");
+pub fn expected_history() -> impl Iterator<Item = (i64, &'static [u8])> {
+    MIGRATIONS.iter().map(|m| (m.version, m.checksum.as_ref()))
+}
+
 const BAD_FILE: &str = "PostgreSQL URL file must be a readable, private regular file";
 const BAD_URL: &str = "invalid PostgreSQL URL or unsupported connection option";
 const HISTORY: &str = "cannot read PostgreSQL migration history";
@@ -51,7 +55,7 @@ fn options(path: &Path, production: bool) -> Result<PgConnectOptions, &'static s
     {
         return Err("unset PostgreSQL client environment overrides and use a private URL file");
     }
-    if !path.is_file() {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(BAD_FILE);
     }
     let file = File::open(path).map_err(|_| BAD_FILE)?;
@@ -260,19 +264,26 @@ async fn check_schema(conn: &mut PgConnection, applied: usize) -> Result<(), &'s
     }
     if applied >= 3 {
         conn.execute(
-            "SELECT id,context_id,session_id,instance_id,dedupe_key,body,seq,envelope,created_at FROM comitia.messages LIMIT 0;
-             SELECT id,status,lease_version,lease_token_hash FROM comitia.tasks LIMIT 0;
-             SELECT session_id,operation_id,result FROM comitia.task_mutation_receipts LIMIT 0;
-             SELECT session_id,instance_id,context_id,seq FROM comitia.acks LIMIT 0"
+            "SELECT id,context_id,session_id,instance_id,instance_label,dedupe_key,body,seq,envelope,created_at,
+                    attempt_task_id,attempt_version,attempt_token_hash FROM comitia.messages LIMIT 0;
+             SELECT id,context_id,title,body,status,outcome_reason,lease_owner_session_id,lease_instance,
+                    lease_label,lease_version,lease_expires_at,lease_token_hash,created_at,updated_at FROM comitia.tasks LIMIT 0;
+             SELECT session_id,operation_id,fingerprint,result FROM comitia.task_mutation_receipts LIMIT 0;
+             SELECT session_id,instance_id,context_id,seq,updated_at FROM comitia.acks LIMIT 0"
         ).await.map_err(|_| SCHEMA)?;
     }
     if applied >= 4 {
         conn.execute(
-            "SELECT context_id,parent_context_id,parent_readable FROM comitia.context_parents LIMIT 0;
-             SELECT id,kind,uri FROM comitia.refs LIMIT 0;
-             SELECT session_id,context_id,instance_id,resume FROM comitia.instance_presence LIMIT 0;
+            "SELECT context_id,parent_context_id,task_id,creator_session_id,parent_readable FROM comitia.context_parents LIMIT 0;
+             SELECT id,context_id,kind,uri,created_at FROM comitia.refs LIMIT 0;
+             SELECT session_id,context_id,instance_id,label,last_seen,resume FROM comitia.instance_presence LIMIT 0;
              SELECT id,occurred_at,session_id,operation,context_id,subject_id FROM comitia.audit_events LIMIT 0"
         ).await.map_err(|_| SCHEMA)?;
+    }
+    if applied >= 5 {
+        conn.execute("SELECT authentication FROM comitia.audit_events LIMIT 0")
+            .await
+            .map_err(|_| SCHEMA)?;
     }
     Ok(())
 }

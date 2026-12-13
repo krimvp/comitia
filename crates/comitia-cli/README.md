@@ -1,53 +1,60 @@
-# Comitia Rust operator pilot
+# Comitia Rust service and operator guide
 
-Use this alpha for rehearsals with disposable databases. Keep running the Go daemon and installer. The [migration plan](../../docs/rust-migration.md) tracks the remaining work.
+The Rust alpha can serve conversations on native SQLite or PostgreSQL. Rehearse on isolated systems. Keep the Go installation, credentials and snapshots available until the [cutover criteria](../../docs/rust-migration.md) pass. Running both services against the same database is unsupported.
 
-## Build and inspect
+## Try a private conversation
 
-Run from the repository root with rustup and a C compiler for bundled SQLite. The repository pins Rust and tracks Cargo.lock. Keep each release in a separate directory so you can still inspect an older snapshot with its matching tool.
+Build with rustup and a C compiler for bundled SQLite. The repository pins Rust and tracks Cargo.lock. This example uses Python 3 and jq, keeps secrets in a new private directory and chooses a different port from the Go default. The bootstrap process requires a nonempty one-time environment setting. Access to the empty database is the authority for initialization. Never distribute database credentials to ordinary users.
 
 ```sh
+set -eu
+umask 077
 cargo build --locked --release -p comitia-cli
-pilot=target/release/comitia-rs
-"$pilot" version
-"$pilot" --config local.toml config show --redacted
-"$pilot" --config local.toml config validate
-"$pilot" --config local.toml db status
-"$pilot" --config local.toml doctor
+pilot="$PWD/target/release/comitia-rs"
+work=$(mktemp -d)
+export COMITIA_RS_SQLITE_PATH="$work/alpha.db"
+unset COMITIA_SERVER_URL COMITIA_CREDENTIAL
+COMITIA_BOOTSTRAP_CREDENTIAL="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" \
+  "$pilot" bootstrap --name owner --ttl-seconds 7200 >"$work/bootstrap.json"
+jq -er .credential.Token "$work/bootstrap.json" >"$work/owner.token"
+call_comitia() { "$pilot" --credential-file "$work/owner.token" call "$1"; }
+workspace=$(printf '%s' '{"name":"Pilot"}' | call_comitia workspaces/create | jq -er .workspace.id)
+conversation=$(jq -nc --arg w "$workspace" '{create_context:{workspace_id:$w,name:"Review"}}' \
+  | call_comitia contexts/create | jq -er .context.id)
+jq -nc --arg c "$conversation" '{context_id:$c,name:"Reviewer",role:"observer",ttl_seconds:3600}' \
+  | call_comitia contexts/assign >"$work/reviewer.json"
+"$pilot" serve --listen 127.0.0.1:8391
 ```
 
-See [configuration examples and precedence](../comitia-config/README.md) for `local.toml`. Settings validation runs offline. It checks PostgreSQL URL file contents when configured. SQLite file checks occur during database inspection. Commands return JSON on success. Exit 1 indicates an operational or configuration error and exit 2 indicates incorrect usage. Diagnostics omit paths and database contents. `doctor` combines the version, redacted settings and `db verify`.
+Open `http://127.0.0.1:8391/ui/` locally. Use the private owner token or the `token` field of the reviewer credential. The inspector holds credentials in memory. An administrator with read access to a conversation can issue an observer or facilitator grant, inspect grants by session ID and revoke access. A facilitator can post guidance. The recipient must decide how to act. Posting guidance cannot directly stop a process. Keep a working administrator session and plan credential renewal before expiry. Store the owner principal ID separately from its credential for offline recovery.
 
-### Go SQLite
+Use `--server-url http://127.0.0.1:8391` or `COMITIA_SERVER_URL` for remote client commands. The client accepts HTTPS or HTTP on literal loopback IPs. Supply a private token file or `COMITIA_CREDENTIAL`. The MCP bridge runs with `comitia-rs --server-url URL --credential-file FILE mcp`. The general CLI command `call ROUTE` accepts a single canonical JSON request on stdin, for example `call contexts/list` with `{}`. Commands also include `server-info`, `replay` and `cursor`. A local call without a server URL opens the configured Rust store directly. Limit filesystem and database access accordingly.
 
-Use an offline, consistent single-file backup of the current Go database. Stop all writes to that copy and keep it in a trusted directory with mode 0600 or 0400 on the file. Never copy a live main file alone or discard WAL files. A live database may change during inspection. Sidecars, symlinks, missing files and group or world file permissions on Unix cause rejection.
+## Configure and operate
 
-`db status` checks version 1, the [reviewed schema and generation markers](../comitia-sqlite/go-v1.json), and empty repair queues. The match is conservative. A valid older or customized database can fail these checks. Review the Go schema and use the matching Go release on a separate copy for repairs. `db verify` adds SQLite integrity and foreign key checks. Rust cannot write or migrate SQLite. These checks do not prove application-level consistency.
+See [settings and precedence](../comitia-config/README.md) for TOML, flags and environment variables. Rust reads `COMITIA_RS_*` storage settings independently of the Go configuration. Inspect with `config show --redacted` and run `config validate` before connecting. `doctor` verifies the database. The daemon accepts loopback connections only. Put HTTPS and request throttling at a trusted same-host proxy. Check `GET /healthz` for liveness and `GET /readyz` for database availability. Drain before upgrade. SIGINT and SIGTERM initiate shutdown with a ten-second deadline.
 
-### PostgreSQL
+For human access through an identity provider, assign a new role using `contexts/assign` with `federated_only:true` and a name. This returns a session ID in `grant.session_id` without issuing a usable local credential. Bind the session to an exact issuer subject in a [trusted identity policy](../comitia-identity/README.md). Use `--identity-policy PATH` on both `config validate` and `serve`. Restart after policy or key changes. Mapped sessions cannot authenticate with their local tokens on a policy-enabled daemon. External identities cannot operate as administrators or issue credentials. Provision a separate owner outside the bindings. Keep the same policy on all replicas. Offline JWT validation cannot see IdP revocation before token expiry. Revoke local sessions for immediate denial.
 
-Use a dedicated database and restrict schema creation to trusted operators. Keep each connection URL in a separate private, single-line UTF-8 file of at most 8192 bytes. Use mode 0600 or 0400 on Unix. Supply user, password, TCP host and database, with URL escaping for reserved characters. The only supported query parameters are `sslmode` and `sslrootcert`. Unset libpq connection environment overrides. Remote connections and all production connections require `sslmode=verify-full`. Unverified local tests require a literal loopback IP and production disabled.
+The daemon emits structured JSON request events to stderr. Configure `OTEL_EXPORTER_OTLP_ENDPOINT` for OTLP/HTTP traces and set `OTEL_METRICS_EXPORTER=otlp` to export the request duration histogram. Signal-specific endpoint variables override the base. Use HTTPS or loopback IP HTTP. Exporters omit request bodies, tokens, arbitrary paths and conversation IDs. Request IDs correlate logs with spans. Audit events record successful mutations in the transaction, including session and authentication method. Query conversation events as an administrator using `call audit/list` with `context_id`, optional `after_id` and `limit`. Omit `context_id` to see only system events, such as session issuance, bootstrap and recovery. Cursors belong to a single scope. Protect audit copies outside the database against privileged modification.
 
-1. Provision an empty test database. Give the migrator database CREATE permission and ownership of the dedicated `comitia` schema it creates. Keep the migration ledger writable only by that identity. Back up before any upgrade.
-2. Run `comitia-rs --config migrator.toml db status` with the migrator URL file. A fresh database reports version 0 with two migrations pending. Status makes no writes.
-3. Run `comitia-rs --config migrator.toml db migrate` once. The command serializes migrations with a transaction advisory lock. It records checksums, rejects unknown or failed history and rolls back failed DDL. If the commit outcome is uncertain, reconnect and inspect status before retrying.
-4. Give the verification identity USAGE on the schema and SELECT on its tables, including the ledger. Refresh privileges after adding tables. Run `comitia-rs --config reader.toml db verify`. Verification requires current history and readable expected columns. It does not compare every constraint, index or row. No runtime database user is needed yet.
-5. Version 1 introduces principals, sessions, workspaces, contexts and grants. Version 2 adds context archives and creator grants. Keep applied SQL files immutable and add numbered migrations for changes. Older tools reject future history. Revert to a verified pre-upgrade snapshot in isolation if recovery is needed. There are no automatic down migrations.
+## Administrator recovery
 
-## Reproduce the checks
+Renew before expiry using `call sessions/mint` with `principal_id` and `ttl_seconds` (maximum one year). The new session does not inherit grants. Reissue required conversation permissions from the new session and verify access before retiring the old one. Revoking a session can invalidate its delegated sessions and grants.
 
-The PostgreSQL script needs Docker and the OpenSSL command. It launches a temporary PostgreSQL 17 container on loopback. All test databases and credentials are disposable. Run the following in a clean environment without PostgreSQL connection overrides.
+If every administrator session has expired or been revoked, drain the service, take a verified backup and obtain authorized operator access. Use the schema owner for PostgreSQL or exclusive file access for SQLite. Record who performed recovery in your incident log. In a private directory with `umask 077`, run the following against the offline store.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo build --locked -p comitia-cli
-work=$(mktemp -d)
-go build -o "$work/comitia" ./cmd/comitia
-python3 tests/conformance/run.py --binary "$work/comitia"
-python3 tests/migration/sqlite.py --go "$work/comitia" --rust target/debug/comitia-rs
-python3 crates/comitia-postgres/test_postgres.py
+comitia-rs --config /etc/comitia/operator.toml recover-admin \
+  --principal-id "$OWNER_ID" >recovery.json
 ```
 
-To test against the actual predecessor, build `comitia-rs` from commit `fa47383` in a separate checkout and supply `--previous /path/to/that/comitia-rs` to the PostgreSQL script. The default test reconstructs the version 1 schema in the container.
+This issues a 15-minute credential for an existing administrator and records a system audit event. It never restores prior grants. Use `.credential.token` to mint a replacement session, revoke the temporary session and review `audit/list`. Remove the temporary secret after verification. The HTTP and MCP adapters expose no recovery operation. If a valid admin token was lost or compromised, contain the incident and revoke affected sessions through an independently secured administrator account or a controlled database recovery procedure first.
+
+## Migrate and recover
+
+- **PostgreSQL** requires a dedicated database, private connection URL files and separate roles. Follow [deployment and version activation](../../deploy/rust/README.md) and [backup and recovery](../comitia-postgres/RECOVERY.md). Use `db status`, `db migrate` as migrator, refresh privileges and run `db verify` as runtime. The migration lock serializes changes. Never edit shipped SQL. A newer migration, failed entry or checksum mismatch blocks startup. Verification checks required readable columns and history. It cannot detect every manual constraint change.
+- **Native SQLite** uses its own format fence and migration ledger. Use an operator-owned directory and private files. Run `db backup --output PATH` to create a verified snapshot of a running Rust database. Restore to a new path with `--db NEW db restore --source PATH`. For upgrades, back up with the current binary, stop writers, inspect status with the candidate, run `db migrate`, then `db verify`. Pending migrations block service startup. Use the prior binary on a restored copy for rollback.
+- **Go SQLite** requires a consistent standalone backup from the current Go version. Never discard WAL files or copy a live main file alone. The Rust snapshot reader rejects sidecars, links, nonprivate files and deviations from the reviewed Go schema. Run `--db COPY db verify` first. Use `--db NEW db import-sqlite --source COPY` for a new SQLite store or `--config pg.toml db import-sqlite --source COPY` for a migrated empty PostgreSQL database. The importer streams rows, checks counts and sequence continuity, preserves token hashes, grants, receipts, cursors and leases, and converts timestamps to microsecond precision. Keep the source offline and unchanged. Verify the destination and rehearse authenticated reads before switching clients. Never bootstrap an imported store.
+
+The [compatibility tests](../../tests/conformance/run.py) exercise a running server, including restart with an active lease. Pass `--binary target/debug/comitia-rs --upgrade-from PATH_TO_GO_BINARY` to test import followed by backup, restore and resumption. Run `python3 crates/comitia-postgres/test_postgres.py --go PATH_TO_GO_BINARY` for isolated PostgreSQL migrations, TLS and cross-engine resumption. The latter uses Docker by default or accepts `--pg-bin` pointing to PostgreSQL server and client tools.

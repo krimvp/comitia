@@ -54,6 +54,25 @@ pub struct Db {
     pub now: DateTime<Utc>,
 }
 
+// Fail closed if a newer migrator has changed the database under a live pool.
+const LEDGER: &str = "SELECT version, checksum, success FROM _sqlx_migrations
+    ORDER BY version LIMIT $1";
+fn check_history(
+    rows: Vec<(i64, Vec<u8>, bool)>,
+    mut expected: impl Iterator<Item = (i64, &'static [u8])>,
+) -> Result<()> {
+    for (version, checksum, success) in rows {
+        if !success || expected.next() != Some((version, checksum.as_slice())) {
+            return Err(Error::Internal);
+        }
+    }
+    if expected.next().is_none() {
+        Ok(())
+    } else {
+        Err(Error::Internal)
+    }
+}
+
 impl Store {
     pub async fn open(cfg: &Config, create: bool) -> std::result::Result<Self, &'static str> {
         match &cfg.database {
@@ -71,9 +90,11 @@ impl Store {
                     .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
                     .await?;
                 // Establish the snapshot before taking the request timestamp.
-                sqlx::query("SELECT id FROM principals LIMIT 1")
-                    .fetch_optional(&mut *tx)
+                let ledger = sqlx::query_as(LEDGER)
+                    .bind(comitia_sqlite::expected_history().count() as i64 + 1)
+                    .fetch_all(&mut *tx)
                     .await?;
+                check_history(ledger, comitia_sqlite::expected_history())?;
                 Tx::Local(tx)
             }
             Store::Remote(pool) => {
@@ -103,9 +124,11 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
-                sqlx::query("SELECT id FROM principals LIMIT 1")
-                    .fetch_optional(&mut *tx)
+                let ledger = sqlx::query_as(LEDGER)
+                    .bind(comitia_postgres::expected_history().count() as i64 + 1)
+                    .fetch_all(&mut *tx)
                     .await?;
+                check_history(ledger, comitia_postgres::expected_history())?;
                 Tx::Remote(tx)
             }
         };
@@ -204,6 +227,9 @@ impl Db {
         matches!(self.inner, Tx::Remote(_))
     }
     pub async fn exec(&mut self, sql: &str, params: &[&str]) -> Result<u64> {
+        query!(self, sql, params, execute, changed)
+    }
+    async fn insert_import(&mut self, sql: &str, params: &[Option<&str>]) -> Result<u64> {
         query!(self, sql, params, execute, changed)
     }
     pub async fn rows(&mut self, sql: &str, params: &[&str]) -> Result<Vec<Row>> {

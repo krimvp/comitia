@@ -177,8 +177,8 @@ def exercise(directory, binary, previous, go, container, port, sql):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(command, ["migrate", "migrate"]))
     assert results[0] == results[1] == command("migrate")
-    assert results[0]["version"] == 4 and results[0]["pending"] == 0
-    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "4"
+    assert results[0]["version"] == 5 and results[0]["pending"] == 0
+    assert sql("SELECT count(*) FROM comitia._sqlx_migrations") == "5"
     assert sql("SELECT to_regclass('public._sqlx_migrations') IS NULL") == "t"
 
     # Exercise an upgrade with existing grants. Use the actual predecessor
@@ -194,7 +194,7 @@ def exercise(directory, binary, previous, go, container, port, sql):
             DELETE FROM comitia._sqlx_migrations WHERE version>1;
         """)
     assert command("status") == {
-        "backend": "postgres", "version": 1, "pending": 3, "status": "pending"
+        "backend": "postgres", "version": 1, "pending": 4, "status": "pending"
     }
     command("verify", fail=True)
 
@@ -235,13 +235,28 @@ def exercise(directory, binary, previous, go, container, port, sql):
     sql("""
         TRUNCATE comitia.principals, comitia.workspaces CASCADE;
         ALTER ROLE reader SET default_transaction_read_only = off;
-        GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA comitia TO reader;
-        REVOKE INSERT, UPDATE, DELETE ON comitia._sqlx_migrations FROM reader;
-        REVOKE UPDATE, DELETE ON comitia.audit_events FROM reader;
+        REVOKE ALL ON ALL TABLES IN SCHEMA comitia FROM reader;
+        CREATE ROLE comitia_runtime;
+        GRANT comitia_runtime TO reader;
     """)
+    sql(Path("deploy/rust/grants.sql").read_text())
     subprocess.run(["python3", "tests/conformance/run.py", "--binary", binary,
                     "--postgres-url-file", secret], check=True, timeout=120)
     assert int(sql("SELECT count(*) FROM comitia.audit_events")) > 5
+
+    owner = sql("SELECT id FROM comitia.principals WHERE admin LIMIT 1")
+    def recover(role):
+        return subprocess.run(
+            [binary, "--postgres-url-file", directory / role, "recover-admin", "--principal-id", owner],
+            capture_output=True, timeout=30, env={},
+        ).returncode
+
+    assert recover("migrator") == 6  # There is still a valid admin.
+    sql("UPDATE comitia.sessions SET revoked_at=now()")
+    assert recover("reader") == 4  # Runtime role cannot use offline recovery.
+    assert recover("migrator") == 0
+    assert recover("migrator") == 6
+    assert sql("SELECT count(*) FROM comitia.audit_events WHERE operation='recover-admin'") == "1"
 
     if go:
         sql("TRUNCATE comitia.principals, comitia.workspaces CASCADE")

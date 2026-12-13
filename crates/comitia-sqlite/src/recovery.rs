@@ -27,7 +27,7 @@ pub async fn restore(source: &Path, destination: &Path) -> Result<(), &'static s
     snapshot(source, destination, false).await
 }
 
-fn trusted_path(path: &Path) -> Result<PathBuf, &'static str> {
+pub(crate) fn trusted_path(path: &Path) -> Result<PathBuf, &'static str> {
     let name = path.file_name().ok_or(UNSAFE)?;
     if SUFFIXES
         .iter()
@@ -61,7 +61,7 @@ fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     })
 }
 
-fn source_files(path: &Path, live: bool) -> Result<(), &'static str> {
+pub(crate) fn source_files(path: &Path, live: bool) -> Result<(), &'static str> {
     for file in std::iter::once(path.to_owned()).chain(sidecars(path)) {
         let meta = match file.symlink_metadata() {
             Ok(meta) => meta,
@@ -82,7 +82,7 @@ fn source_files(path: &Path, live: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn unused(path: &Path) -> Result<(), &'static str> {
+pub(crate) fn unused(path: &Path) -> Result<(), &'static str> {
     for file in std::iter::once(path.to_owned()).chain(sidecars(path)) {
         if !matches!(file.symlink_metadata(),Err(e) if e.kind()==ErrorKind::NotFound) {
             return Err(DESTINATION);
@@ -93,7 +93,7 @@ fn unused(path: &Path) -> Result<(), &'static str> {
 
 // A valid migration ledger can survive accidental DDL. Rebuild the expected
 // catalog from the embedded migrations and refuse both missing and extra SQL.
-async fn catalog(conn: &mut SqliteConnection) -> Result<Vec<String>, &'static str> {
+pub(crate) async fn catalog(conn: &mut SqliteConnection) -> Result<Vec<String>, &'static str> {
     sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name")
         .fetch_all(conn)
         .await

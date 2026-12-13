@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 mod contexts;
 mod identities;
+pub(crate) use identities::recover;
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +59,33 @@ pub async fn authenticate(db: &mut Db, raw: &str) -> Result<Actor> {
         sid: row.text(0)?,
         admin: row.num(1)? == 1,
         expires,
+    })
+}
+
+// A policy binds an already provisioned, non-administrator session.
+// The token's issuer cannot confer any local permissions on its own.
+pub async fn federated(db: &mut Db, sid: String, deadline: u64) -> Result<Actor> {
+    let row = db
+        .one(
+            "SELECT s.expires_at FROM sessions s JOIN principals p ON s.principal_id=p.id
+        WHERE s.id=$1 AND s.revoked_at IS NULL AND p.admin=FALSE",
+            &[&sid],
+        )
+        .await?
+        .ok_or(Error::Unauthenticated)?;
+    let end = DateTime::from_timestamp(
+        i64::try_from(deadline).map_err(|_| Error::Unauthenticated)?,
+        0,
+    )
+    .ok_or(Error::Unauthenticated)?;
+    let expires = parse_time(&row.text(0)?)?.min(end);
+    if expires <= db.now {
+        return Err(Error::Unauthenticated);
+    }
+    Ok(Actor {
+        sid,
+        expires,
+        admin: false,
     })
 }
 
@@ -188,7 +216,7 @@ async fn archived_at(db: &mut Db, cid: &str) -> Result<Option<DateTime<Utc>>> {
     Ok(archived)
 }
 
-async fn active(db: &mut Db, cid: &str) -> Result<()> {
+pub(super) async fn active(db: &mut Db, cid: &str) -> Result<()> {
     if archived_at(db, cid).await?.is_some() {
         return Err(Error::Invalid);
     }

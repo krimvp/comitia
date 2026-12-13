@@ -306,11 +306,12 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "comitia-cli"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "clap",
  "comitia-config",
  "comitia-http",
+ "comitia-identity",
  "comitia-postgres",
  "comitia-service",
  "comitia-sqlite",
@@ -322,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-config"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "clap",
  "serde",
@@ -333,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-http"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "axum",
  "comitia-config",
@@ -348,8 +349,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "comitia-identity"
+version = "0.1.0-alpha.4"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "url",
+]
+
+[[package]]
 name = "comitia-postgres"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "serde_json",
  "sqlx",
@@ -359,11 +373,12 @@ dependencies = [
 
 [[package]]
 name = "comitia-service"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "comitia-config",
+ "comitia-identity",
  "comitia-storage",
  "rand 0.8.8",
  "serde",
@@ -377,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-sqlite"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "serde_json",
  "sqlx",
@@ -387,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-storage"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "chrono",
  "comitia-config",
@@ -401,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "comitia-telemetry"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "axum",
  "opentelemetry",

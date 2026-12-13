@@ -1,6 +1,6 @@
 //! Offline Go snapshot verification and a separate, version-fenced Rust database.
 mod runtime;
-pub use runtime::{is_native, native_status, open};
+pub use runtime::{expected_history, is_native, migrate, native_status, open};
 
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};

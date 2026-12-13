@@ -170,12 +170,24 @@ fn read_settings(path: &Path) -> Result<Settings, &'static str> {
     const MAX_SIZE: u64 = 64 * 1024;
     const UNREADABLE: &str =
         "configuration must be a readable regular UTF-8 file of at most 64 KiB";
-    if !path.is_file() {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(UNREADABLE);
     }
+    let file = File::open(path).map_err(|_| UNREADABLE)?;
+    let metadata = file.metadata().map_err(|_| UNREADABLE)?;
+    if !metadata.is_file() {
+        return Err(UNREADABLE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err("configuration must not be writable by group or others");
+        }
+    }
     let mut contents = String::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_SIZE + 1).read_to_string(&mut contents))
+    file.take(MAX_SIZE + 1)
+        .read_to_string(&mut contents)
         .map_err(|_| UNREADABLE)?;
     if contents.len() as u64 > MAX_SIZE {
         return Err(UNREADABLE);

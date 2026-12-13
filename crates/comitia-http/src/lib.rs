@@ -1,10 +1,12 @@
 //! Loopback HTTP adapter, credential-bound remote client and MCP stdio bridge.
+mod inspector;
 mod listener;
 mod mcp;
 mod wire;
 pub use mcp::mcp;
 mod server;
 pub use server::serve;
+pub use wire::decode as decode_request;
 
 use comitia_service::Error;
 use reqwest::{Client, Url, redirect};

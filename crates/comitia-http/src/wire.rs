@@ -14,6 +14,8 @@ pub(crate) const CANONICAL: &str = "canonical";
 pub(crate) fn route(name: &str) -> Option<&'static str> {
     [
         "server_info",
+        "instances/list",
+        "instances/resume",
         "messages/wait",
         "references/add",
         "references/list",
@@ -56,7 +58,7 @@ pub(crate) fn route(name: &str) -> Option<&'static str> {
 
 // serde_json::Value normally replaces duplicate keys before a typed request
 // can see them. Reject duplicates at every depth, including escaped aliases.
-pub(crate) fn decode(body: &[u8]) -> Result<Value, Error> {
+pub fn decode(body: &[u8]) -> Result<Value, Error> {
     serde_json::from_slice::<Unique>(body)
         .map(|v| v.0)
         .map_err(|_| Error::Invalid)

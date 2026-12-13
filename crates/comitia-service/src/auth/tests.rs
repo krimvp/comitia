@@ -397,3 +397,99 @@ async fn creator_revocation_archives_child_for_independent_observers() {
     let access = f.svc.call(human, "contexts/access", req).await.unwrap();
     assert_eq!(access["can_post"], false);
 }
+
+#[tokio::test]
+async fn ledger_drift_stops_live_reads_writes_and_readiness() {
+    let f = Fixture::new().await;
+    assert!(f.svc.ready().await);
+    let mut tx = f.svc.0.begin(true).await.unwrap();
+    tx.exec(
+        "UPDATE _sqlx_migrations SET checksum=x'01' WHERE version=1",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!f.svc.ready().await);
+    assert!(f.svc.0.begin(true).await.is_err());
+    assert!(f.svc.0.begin(false).await.is_err());
+}
+
+#[tokio::test]
+async fn audit_scopes_delegation_revocation_and_system_events() {
+    let f = Fixture::new().await;
+    let issued = f.observer().await;
+    let observer = issued["token"].as_str().unwrap();
+    for req in [json!({}), json!({"context_id":f.cid})] {
+        assert_eq!(
+            f.svc.call(observer, "audit/list", req).await.err(),
+            Some(Error::Forbidden)
+        );
+    }
+    let expiry = timestamp(now() + chrono::TimeDelta::minutes(5));
+    let user = f
+        .svc
+        .call(
+            &f.owner,
+            "sessions/delegate",
+            json!({"delegate":{
+                "principal_name":"worker","ttl_seconds":600,
+                "grants":[{"context_id":f.cid,"permissions":READ,"expires_at":expiry}]
+            }}),
+        )
+        .await
+        .unwrap();
+    let gid = &user["grants"][0]["id"];
+    let sid = &user["credential"]["session"]["id"];
+    f.svc
+        .call(&f.owner, "grants/revoke", json!({"grant_id":gid}))
+        .await
+        .unwrap();
+    let audit = f
+        .svc
+        .call(&f.owner, "audit/list", json!({"context_id":f.cid}))
+        .await
+        .unwrap();
+    let events = audit["events"].as_array().unwrap();
+    for op in ["sessions/delegate", "grants/revoke"] {
+        assert!(
+            events
+                .iter()
+                .any(|e| e["operation"] == op && e["subject_id"] == *gid)
+        );
+    }
+    let first = f
+        .svc
+        .call(&f.owner, "audit/list", json!({"limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(first["events"][0]["operation"], "bootstrap");
+    assert_eq!(first["has_more"], true);
+    let system = f
+        .svc
+        .call(
+            &f.owner,
+            "audit/list",
+            json!({"after_id":first["next_after"]}),
+        )
+        .await
+        .unwrap();
+    let system = system["events"].as_array().unwrap();
+    assert!(
+        system
+            .iter()
+            .any(|e| e["operation"] == "sessions/delegate" && e["subject_id"] == *sid)
+    );
+    assert!(system.iter().all(|e| e["subject_id"] != *gid));
+    assert_eq!(
+        f.svc
+            .call(
+                &f.owner,
+                "audit/list",
+                json!({"after_id":audit["next_after"]})
+            )
+            .await
+            .err(),
+        Some(Error::Invalid)
+    );
+}

@@ -27,7 +27,7 @@ impl From<Error> for Failure {
 fn credential(cli: &Cli) -> Result<String, Failure> {
     if let Some(path) = &cli.credential_file {
         let error = "credential must be in a private regular file";
-        if !path.is_file() {
+        if path.is_symlink() || !path.is_file() {
             return Err(error.into());
         }
         let f = std::fs::File::open(path).map_err(|_| error)?;
@@ -50,6 +50,15 @@ fn credential(cli: &Cli) -> Result<String, Failure> {
         return Ok(s.trim_end().to_owned());
     }
     std::env::var("COMITIA_CREDENTIAL").map_err(|_| Error::Unauthenticated.into())
+}
+
+async fn service(config: &Config, policy: Option<&std::path::Path>) -> Result<Service, Failure> {
+    let verifier = policy.map(comitia_identity::Verifier::load).transpose()?;
+    let service = Service::new(Store::open(config, false).await?);
+    Ok(match verifier {
+        Some(v) => service.with_identity(v),
+        None => service,
+    })
 }
 
 pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
@@ -98,7 +107,7 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
                 if bytes.len() > 2_097_152 {
                     return Err(Error::Invalid.into());
                 }
-                let body = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+                let body = comitia_http::decode_request(&bytes)?;
                 (route.clone(), body)
             }
             _ => unreachable!(),
@@ -107,7 +116,8 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
             comitia_http::client(&url, &secret, &route, body).await?
         } else {
             let config = Config::load(cli.config.as_deref(), cli.overrides)?;
-            Service::new(Store::open(&config, false).await?)
+            service(&config, cli.identity_policy.as_deref())
+                .await?
                 .call(&secret, &route, body)
                 .await?
         };
@@ -121,10 +131,10 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
     }
     if matches!(
         cli.command,
-        Command::Bootstrap { .. } | Command::Serve { .. }
+        Command::Bootstrap { .. } | Command::Serve { .. } | Command::RecoverAdmin { .. }
     ) {
         if url.is_some() {
-            return Err("serve and bootstrap require local configuration".into());
+            return Err("this command requires local configuration".into());
         }
         let config = Config::load(cli.config.as_deref(), cli.overrides)?;
         return match cli.command {
@@ -145,8 +155,12 @@ pub async fn execute(cli: Cli) -> Result<Option<Value>, Failure> {
                 let service = Service::new(Store::open(&config, true).await?);
                 Ok(Some(service.bootstrap(&name, ttl_seconds).await?))
             }
-            Command::Serve { listen } => {
+            Command::RecoverAdmin { principal_id } => {
                 let service = Service::new(Store::open(&config, false).await?);
+                Ok(Some(service.recover_admin(&principal_id).await?))
+            }
+            Command::Serve { listen } => {
+                let service = service(&config, cli.identity_policy.as_deref()).await?;
                 comitia_http::serve(service, listen).await?;
                 Ok(None)
             }

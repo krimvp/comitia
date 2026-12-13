@@ -32,15 +32,9 @@ pub async fn import_sqlite(
             if let Store::Local(pool) = store {
                 pool.close().await
             }
-            comitia_sqlite::native_status(&file, true).await?;
-            for suffix in ["-wal", "-shm", "-journal"] {
-                let mut name = path.as_os_str().to_owned();
-                name.push(suffix);
-                if std::fs::symlink_metadata(name).is_ok() {
-                    return Err(PUBLISH);
-                }
-            }
-            std::fs::hard_link(file, path).map_err(|_| PUBLISH)?;
+            // The recovery path enforces private directories, sidecar exclusion,
+            // verified content, exclusive publication and directory fsync.
+            comitia_sqlite::restore(&file, path).await?;
             Ok(report)
         }
     }
@@ -87,17 +81,9 @@ fn field(column: &str, position: usize) -> String {
     let p = format!("${position}");
     match column {
         "admin" | "parent_readable" => format!("CAST({p} AS INTEGER)=1"),
-        "seq" | "permissions" | "lease_version" => format!("CAST({p} AS BIGINT)"),
-        "attempt_version" => format!("CAST(NULLIF({p},'') AS BIGINT)"),
-        "parent_id"
-        | "parent_grant_id"
-        | "lease_owner_session_id"
-        | "task_id"
-        | "attempt_task_id"
-        | "attempt_token_hash"
-        | "resume"
-        | "envelope" => format!("NULLIF({p},'')"),
-        "lease_expires_at" | "revoked_at" => format!("CASE WHEN {p}='' THEN NULL ELSE ts({p}) END"),
+        "seq" | "permissions" | "lease_version" | "attempt_version" => {
+            format!("CAST({p} AS BIGINT)")
+        }
         _ if column.ends_with("_at") || column == "last_seen" => format!("ts({p})"),
         _ => p,
     }
@@ -147,16 +133,16 @@ async fn copy(source: &mut sqlx::SqliteConnection, store: &Store) -> Result<Valu
             let row = Row::Local(row);
             let mut values = Vec::new();
             for (i, column) in columns.split(',').enumerate() {
-                let v = row.optional(i)?.unwrap_or_default();
-                let v = if !v.is_empty() && (column.ends_with("_at") || column == "last_seen") {
-                    timestamp(parse_time(&v)?)
-                } else {
-                    v
-                };
-                values.push(v);
+                // Empty or malformed revocation timestamps must never become
+                // SQL NULL. NULL is the only representation of "not revoked".
+                let mut value = row.optional(i)?;
+                if column.ends_with("_at") || column == "last_seen" {
+                    value = value.as_deref().map(parse_time).transpose()?.map(timestamp);
+                }
+                values.push(value);
             }
-            let params: Vec<_> = values.iter().map(String::as_str).collect();
-            db.exec(&insert, &params).await?;
+            let params: Vec<_> = values.iter().map(Option::as_deref).collect();
+            db.insert_import(&insert, &params).await?;
         }
         if db
             .one(&count_sql, &[])

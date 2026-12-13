@@ -17,6 +17,9 @@ struct Cli {
     /// Explicit TOML configuration file.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Trusted access-token policy for this daemon or local call.
+    #[arg(long, global = true)]
+    identity_policy: Option<PathBuf>,
     /// Base URL for remote requests, without /v1.
     #[arg(long, global = true)]
     server_url: Option<String>,
@@ -37,6 +40,11 @@ enum Command {
         name: String,
         #[arg(long, default_value_t = 86400)]
         ttl_seconds: i64,
+    },
+    /// Offline last-admin recovery. Issue a 15-minute credential with no conversation grants.
+    RecoverAdmin {
+        #[arg(long)]
+        principal_id: String,
     },
     /// Serve authenticated HTTP on a loopback address.
     Serve {
@@ -66,7 +74,7 @@ enum Command {
     /// Check or display the effective configuration.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Inspect a database or explicitly apply PostgreSQL migrations.
+    /// Inspect a database or explicitly apply database migrations.
     #[command(subcommand)]
     Db(DbCommand),
     /// Check the configuration and verify the database without applying changes.
@@ -108,7 +116,7 @@ enum DbCommand {
         #[arg(long)]
         source: PathBuf,
     },
-    /// Apply pending migrations to a PostgreSQL database.
+    /// Apply pending migrations to PostgreSQL or an offline Rust SQLite store.
     Migrate,
 }
 
@@ -136,7 +144,7 @@ async fn database(config: &Config, command: DbCommand) -> Result<Value, &'static
     match &config.database {
         Database::Sqlite { path } => {
             if matches!(command, DbCommand::Migrate) {
-                return Err("SQLite migration is disabled. Use the supported Go release");
+                return comitia_sqlite::migrate(path).await;
             }
             let verify = matches!(command, DbCommand::Verify);
             if comitia_sqlite::is_native(path) {
@@ -161,8 +169,17 @@ async fn operator(cli: Cli) -> Result<Value, &'static str> {
     let version = env!("CARGO_PKG_VERSION");
     let config = Config::load(cli.config.as_deref(), cli.overrides)?;
     match cli.command {
-        Command::Config(ConfigCommand::Show { .. }) => Ok(config.redacted()),
+        Command::Config(ConfigCommand::Show { .. }) => {
+            let mut shown = config.redacted();
+            if cli.identity_policy.is_some() {
+                shown["identity_policy"] = json!("[redacted]")
+            }
+            Ok(shown)
+        }
         Command::Config(ConfigCommand::Validate) => {
+            if let Some(path) = cli.identity_policy {
+                comitia_identity::Verifier::load(&path)?;
+            }
             if let Database::Postgres { url_file } = &config.database {
                 comitia_postgres::validate(url_file, config.production)?;
             }

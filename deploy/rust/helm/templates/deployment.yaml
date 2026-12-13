@@ -1,0 +1,134 @@
+{{- include "comitia.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "comitia.name" . }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "comitia.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "comitia.labels" . | nindent 8 }}
+      annotations:
+        checksum/nginx: {{ .Files.Get "files/nginx.conf" | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ include "comitia.name" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: copy-runtime
+          image: {{ .Values.image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              install -m 0400 /source/url /runtime/url
+              {{- if .Values.databaseCA }}
+              install -m 0400 /source/ca.crt /runtime/ca.crt
+              {{- end }}
+              {{- if .Values.identityPolicy }}
+              install -m 0400 /source/identity.toml /runtime/identity.toml
+              {{- end }}
+          securityContext:
+            {{- include "comitia.security" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 32Mi}
+          volumeMounts:
+            - {name: source, mountPath: /source, readOnly: true}
+            - {name: runtime, mountPath: /runtime}
+      containers:
+        - name: comitia
+          image: {{ .Values.image | quote }}
+          args:
+            - --production
+            - "true"
+            - --postgres-url-file
+            - /runtime/url
+            {{- if .Values.identityPolicy }}
+            - --identity-policy
+            - /runtime/identity.toml
+            {{- end }}
+            - serve
+            - --listen
+            - "127.0.0.1:8390"
+          securityContext:
+            {{- include "comitia.security" . | nindent 12 }}
+          volumeMounts:
+            - {name: runtime, mountPath: /runtime, readOnly: true}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          startupProbe:
+            httpGet: {scheme: HTTPS, port: 8443, path: /healthz}
+            failureThreshold: 30
+            periodSeconds: 3
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {scheme: HTTPS, port: 8443, path: /healthz}
+            failureThreshold: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: {scheme: HTTPS, port: 8443, path: /readyz}
+            periodSeconds: 5
+            timeoutSeconds: 4
+        - name: tls
+          image: {{ .Values.proxyImage | quote }}
+          command: ["/usr/sbin/nginx", "-c", "/config/nginx.conf", "-g", "daemon off;"]
+          ports:
+            - {name: https, containerPort: 8443, protocol: TCP}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            {{- include "comitia.security" . | nindent 12 }}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          livenessProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /proxy-healthz}
+            timeoutSeconds: 3
+      volumes:
+        - name: source
+          secret:
+            secretName: {{ required "runtimeSecret is required" .Values.runtimeSecret | quote }}
+            defaultMode: 288
+            items:
+              - {key: url, path: url}
+              {{- if .Values.databaseCA }}
+              - {key: ca.crt, path: ca.crt}
+              {{- end }}
+              {{- if .Values.identityPolicy }}
+              - {key: identity.toml, path: identity.toml}
+              {{- end }}
+        - name: tls
+          secret:
+            secretName: {{ required "tlsSecret is required" .Values.tlsSecret | quote }}
+            defaultMode: 288
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        - name: config
+          configMap:
+            name: {{ include "comitia.name" . }}
+        - name: runtime
+          emptyDir: {medium: Memory, sizeLimit: 4Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}

@@ -43,6 +43,20 @@ const TOOLS: &[Tool] = &[
         "",
     ),
     tool(
+        "list_instances",
+        "instances/list",
+        "List self-reported process activity and resume metadata. Activity does not prove liveness.",
+        "context_id",
+        "limit page after_id",
+    ),
+    tool(
+        "set_instance_resume",
+        "instances/resume",
+        "Record nonsecret resume metadata for this instance. Never include a credential.",
+        "context_id resume",
+        "agent_instance",
+    ),
+    tool(
         "get_context",
         "contexts/get",
         "Read a conversation's metadata.",
@@ -219,7 +233,10 @@ impl Tool {
     }
 
     fn instance_object(&self) -> bool {
-        matches!(self.name, "send_message" | "claim_task" | "recover_claim")
+        matches!(
+            self.name,
+            "send_message" | "claim_task" | "recover_claim" | "set_instance_resume"
+        )
     }
 
     fn describe(&self) -> Value {
@@ -237,7 +254,7 @@ impl Tool {
                 "agent_instance" if self.instance_object() => {
                     json!({"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"}},"required":["id"],"additionalProperties":false})
                 }
-                "envelope" | "task_fence" => json!({"type":"object"}),
+                "envelope" | "task_fence" | "resume" => json!({"type":"object"}),
                 _ => json!({"type":"string"}),
             };
         }
@@ -281,6 +298,11 @@ impl Tool {
         {
             map.insert("claim_instance".into(), value);
         }
+        if self.name == "set_instance_resume"
+            && let Some(value) = map.remove("agent_instance")
+        {
+            map.insert("instance".into(), value);
+        }
         Ok(match self.name {
             "send_message" | "create_task" => {
                 let cid = map.remove("context_id").ok_or(Error::Invalid)?;
@@ -312,7 +334,7 @@ impl Tool {
             "message_cursor" => {
                 Ok(json!({"sequence":result["cursor"].as_i64().ok_or(Error::Internal)?}))
             }
-            "ack_messages" => Ok(json!({"ok":true})),
+            "ack_messages" | "set_instance_resume" => Ok(json!({"ok":true})),
             "archive_context" => Ok(json!({"archived":true})),
             _ => {
                 let object = result.as_object_mut().ok_or(Error::Internal)?;

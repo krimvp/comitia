@@ -1,3 +1,4 @@
+use super::recovery::{source_files, trusted_path, unused};
 use super::{CORRUPT, INCOMPATIBLE, UNREADABLE, check_file};
 use serde_json::{Value, json};
 use sqlx::{
@@ -8,26 +9,15 @@ use sqlx::{
 use std::{io::Read, path::Path, time::Duration};
 
 static SCHEMA: Migrator = sqlx::migrate!("../../migrations/sqlite");
+pub fn expected_history() -> impl Iterator<Item = (i64, &'static [u8])> {
+    SCHEMA.iter().map(|m| (m.version, m.checksum.as_ref()))
+}
+
 const APP: i64 = 0x434d5253;
 const FENCE: i64 = 10001;
 
-fn private(path: &Path) -> Result<(), &'static str> {
-    let info = path.symlink_metadata().map_err(|_| UNREADABLE)?;
-    if !info.is_file() {
-        return Err(UNREADABLE);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if info.permissions().mode() & 0o077 != 0 {
-            return Err("SQLite database must be private");
-        }
-    }
-    Ok(())
-}
-
 pub fn is_native(path: &Path) -> bool {
-    if private(path).is_err() {
+    if trusted_path(path).is_err() || source_files(path, true).is_err() {
         return false;
     }
     let mut h = [0_u8; 72];
@@ -37,7 +27,7 @@ pub fn is_native(path: &Path) -> bool {
         && h[68..] == (APP as u32).to_be_bytes()
 }
 
-async fn validate(conn: &mut SqliteConnection) -> Result<(), &'static str> {
+async fn history(conn: &mut SqliteConnection) -> Result<usize, &'static str> {
     let app: i64 = sqlx::query_scalar("PRAGMA application_id")
         .fetch_one(&mut *conn)
         .await
@@ -60,19 +50,71 @@ async fn validate(conn: &mut SqliteConnection) -> Result<(), &'static str> {
         .list_applied_migrations()
         .await
         .map_err(|_| INCOMPATIBLE)?;
-    if !applied
-        .iter()
-        .map(|m| (m.version, &m.checksum))
-        .eq(SCHEMA.iter().map(|m| (m.version, &m.checksum)))
+    if applied.len() < 4
+        || !applied.iter().map(|m| (m.version, &m.checksum)).eq(SCHEMA
+            .iter()
+            .take(applied.len())
+            .map(|m| (m.version, &m.checksum)))
     {
         return Err(INCOMPATIBLE);
+    }
+    let mut model = SqliteConnection::connect("sqlite::memory:")
+        .await
+        .map_err(|_| INCOMPATIBLE)?;
+    model
+        .ensure_migrations_table()
+        .await
+        .map_err(|_| INCOMPATIBLE)?;
+    for migration in SCHEMA.iter().take(applied.len()) {
+        model.apply(migration).await.map_err(|_| INCOMPATIBLE)?;
+    }
+    if super::recovery::catalog(&mut model).await? != super::recovery::catalog(conn).await? {
+        return Err(INCOMPATIBLE);
+    }
+    Ok(applied.len())
+}
+
+async fn validate(conn: &mut SqliteConnection) -> Result<(), &'static str> {
+    if history(conn).await? != SCHEMA.iter().count() {
+        return Err(
+            "pending SQLite migrations. Back up with the previous version and run db migrate",
+        );
     }
     Ok(())
 }
 
+pub async fn migrate(path: &Path) -> Result<Value, &'static str> {
+    if !is_native(path) {
+        return Err("migration requires an existing Rust SQLite database");
+    }
+    check_file(path)?;
+    let opts = SqliteConnectOptions::new()
+        .filename(path.canonicalize().map_err(|_| UNREADABLE)?)
+        .pragma("trusted_schema", "OFF")
+        .foreign_keys(true);
+    let mut conn = SqliteConnection::connect_with(&opts)
+        .await
+        .map_err(|_| UNREADABLE)?;
+    let mut tx = conn
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| UNREADABLE)?;
+    let count = history(&mut tx).await?;
+    for migration in SCHEMA.iter().skip(count) {
+        tx.apply(migration).await.map_err(|_| INCOMPATIBLE)?;
+    }
+    validate(&mut tx).await?;
+    check_integrity(&mut tx).await?;
+    tx.commit().await.map_err(|_| UNREADABLE)?;
+    native_status(path, true).await
+}
+
 /// New databases are exclusive to the Rust service. Never adopt a Go file.
 pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str> {
+    let normalized = trusted_path(path)?;
+    let path = normalized.as_path();
     if create {
+        unused(path)?;
         let mut file = std::fs::OpenOptions::new();
         file.write(true).create_new(true);
         #[cfg(unix)]
@@ -86,16 +128,7 @@ pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str>
     } else if !is_native(path) {
         return Err("expected a Rust database. Keep Go databases offline");
     }
-    private(path)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        let side = Path::new(&name);
-        if side.symlink_metadata().is_ok() {
-            private(side)?
-        }
-    }
-    let path = path.canonicalize().map_err(|_| UNREADABLE)?;
+    source_files(path, true)?;
     let options = SqliteConnectOptions::new()
         .filename(path)
         .foreign_keys(true)
@@ -130,7 +163,8 @@ pub async fn open(path: &Path, create: bool) -> Result<SqlitePool, &'static str>
 }
 
 pub async fn native_status(path: &Path, verify: bool) -> Result<Value, &'static str> {
-    private(path)?;
+    let path = trusted_path(path)?;
+    source_files(&path, true)?;
     let opts = SqliteConnectOptions::new()
         .filename(path.canonicalize().map_err(|_| UNREADABLE)?)
         .read_only(true)
@@ -138,23 +172,90 @@ pub async fn native_status(path: &Path, verify: bool) -> Result<Value, &'static 
     let mut conn = SqliteConnection::connect_with(&opts)
         .await
         .map_err(|_| UNREADABLE)?;
-    validate(&mut conn).await?;
+    let applied = history(&mut conn).await?;
+    let pending = SCHEMA.iter().count() - applied;
     if verify {
-        let result: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
-            .fetch_one(&mut conn)
-            .await
-            .map_err(|_| CORRUPT)?;
-        if result != "ok"
-            || sqlx::query("PRAGMA foreign_key_check")
-                .fetch_optional(&mut conn)
-                .await
-                .map_err(|_| CORRUPT)?
-                .is_some()
-        {
-            return Err(CORRUPT);
+        if pending != 0 {
+            return Err("SQLite migrations are pending");
         }
+        check_integrity(&mut conn).await?;
     }
     Ok(
-        json!({"backend":"sqlite","format":"rust","version":SCHEMA.iter().count(),"verified":verify}),
+        json!({"backend":"sqlite","format":"rust","version":applied,"pending":pending,"verified":verify}),
     )
+}
+async fn check_integrity(conn: &mut SqliteConnection) -> Result<(), &'static str> {
+    let result: String = sqlx::query_scalar("PRAGMA integrity_check(1)")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|_| CORRUPT)?;
+    if result != "ok"
+        || sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|_| CORRUPT)?
+            .is_some()
+    {
+        return Err(CORRUPT);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn upgrade_preserves_prior_audit_events_and_blocks_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v4.db");
+        let file = tempfile::NamedTempFile::new_in(&dir).unwrap();
+        file.persist_noclobber(&db).unwrap();
+        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "PRAGMA user_version={FENCE}; PRAGMA application_id={APP};"
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.ensure_migrations_table().await.unwrap();
+        for migration in SCHEMA.iter().take(4) {
+            conn.apply(migration).await.unwrap();
+        }
+        sqlx::raw_sql("INSERT INTO principals VALUES ('p','example',1,'2026-01-01T00:00:00Z');
+          INSERT INTO sessions VALUES ('s','p',NULL,'hash','2027-01-01T00:00:00Z',NULL,'2026-01-01T00:00:00Z');
+          INSERT INTO audit_events VALUES ('e','2026-01-01T00:00:00Z','s','bootstrap',NULL,NULL);")
+            .execute(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+        let before = fs::read(&db).unwrap();
+        assert_eq!(native_status(&db, false).await.unwrap()["pending"], 1);
+        assert!(open(&db, false).await.is_err());
+        assert_eq!(before, fs::read(&db).unwrap());
+        assert_eq!(migrate(&db).await.unwrap()["pending"], 0);
+        migrate(&db).await.unwrap();
+        let pool = open(&db, false).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT authentication FROM audit_events WHERE id='e'")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "session"
+        );
+        assert!(
+            sqlx::query("DELETE FROM audit_events")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        sqlx::query("DROP INDEX sessions_parent")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        assert!(migrate(&db).await.is_err());
+        assert!(open(&db, false).await.is_err());
+    }
 }

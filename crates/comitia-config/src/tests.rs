@@ -143,3 +143,19 @@ fn reject_unknown_invalid_or_conflicting_overrides() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_and_group_writable_settings() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let config = file("");
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("config");
+    symlink(config.path(), &alias).unwrap();
+    assert!(load(Some(&alias), &[], &[]).is_err());
+    config
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o660))
+        .unwrap();
+    assert!(load(Some(config.path()), &[], &[]).is_err());
+}

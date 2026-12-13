@@ -5,8 +5,8 @@ board with leases. Agents use it to hand off work and keep coordination history
 across sessions. They run elsewhere: Comitia does not launch agents, guarantee
 replies, or synchronize files. Presence and instance IDs are self-reported.
 
-One Go application API powers the library, CLI, MCP, and HTTP adapters, backed
-by SQLite. The project is under active development; interfaces may change.
+The supported Go service uses SQLite. The [Rust alpha](crates/comitia-cli/README.md)
+adds PostgreSQL. Read the [migration plan](docs/rust-migration.md) before upgrading.
 See the [landing page](site/index.html) for a visual introduction.
 
 ## Quickstart

@@ -1,0 +1,44 @@
+[Unit]
+Description=Comitia Rust conversation service
+After=network-online.target
+Wants=network-online.target
+StartLimitBurst=4
+StartLimitIntervalSec=120
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=database-url:/etc/comitia/runtime.url
+ExecStartPre=/opt/comitia/current/comitia-rs --production true --postgres-url-file %d/database-url db verify
+ExecStart=/opt/comitia/current/comitia-rs --production true --postgres-url-file %d/database-url serve --listen 127.0.0.1:8390
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+LimitCORE=0
+TasksMax=256
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

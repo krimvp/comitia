@@ -62,3 +62,14 @@ fn refuse_shared_secrets() {
     std::fs::set_permissions(url.path(), std::fs::Permissions::from_mode(0o640)).unwrap();
     assert!(validate(url.path(), false).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn refuse_symlinked_credentials() {
+    let url = file("postgresql://user:example@127.0.0.1/db?sslmode=disable");
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("url");
+    std::os::unix::fs::symlink(url.path(), &alias).unwrap();
+    assert!(validate(url.path(), false).is_ok());
+    assert!(validate(&alias, false).is_err());
+}

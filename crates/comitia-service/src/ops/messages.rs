@@ -1,5 +1,9 @@
 use super::*;
 
+mod protocol;
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Append {
@@ -85,7 +89,7 @@ fn recipients(target: &mut Vec<String>, extra: Vec<String>, instances: bool) -> 
 impl Note {
     fn normalize(&mut self) -> Result<()> {
         if !(1..=256).contains(&self.dedupe_key.len())
-            || self.body.is_empty()
+            || (self.body.is_empty() && self.envelope.is_none())
             || self.body.len() > BODY_LIMIT
         {
             return Err(Error::Invalid);
@@ -98,15 +102,10 @@ impl Note {
             let env = self
                 .envelope
                 .get_or_insert_with(|| Envelope::new(DISCUSSION, String::new(), json!({})));
-            // Only the service can issue a task event. Unknown schemas must
-            // fail closed until their protocol validators have been ported.
-            if !env.extensions.is_empty()
-                || env.schema != DISCUSSION
-                || env.payload != json!({})
-                || self.body.trim().is_empty()
-            {
+            if !env.extensions.is_empty() {
                 return Err(Error::Invalid);
             }
+            protocol::validate(env, &self.body)?;
             recipients(
                 &mut env.recipient_session_ids,
                 std::mem::take(&mut self.recipient_session_ids),
@@ -117,7 +116,17 @@ impl Note {
                 std::mem::take(&mut self.recipient_instances),
                 true,
             )?;
-            if encode(env)?.len() > 65_536 {
+            // Go measures the normalized envelope with JSON HTML escaping.
+            let encoded = encode(env)?;
+            let extra = encoded
+                .chars()
+                .map(|ch| match ch {
+                    '&' | '<' | '>' => 5,
+                    '\u{2028}' | '\u{2029}' => 3,
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if encoded.len() + extra > 65_536 {
                 return Err(Error::Invalid);
             }
         }
@@ -233,6 +242,9 @@ async fn insert(
         .transpose()?
         .unwrap_or_default();
     let (iid, label) = instance_fields(n.agent_instance.as_ref());
+    if !iid.is_empty() {
+        crate::presence::update(db, sid, cid, iid, label, "").await?;
+    }
     let (task, version, digest) = match &attempt {
         Some(a) => (
             a.task_id.as_str(),
@@ -323,7 +335,8 @@ pub(super) async fn append(db: &mut Db, a: &Actor, q: Append) -> Result<Value> {
     if let Some(env) = &n.envelope
         && (!env.task_id.is_empty()
             || !env.reply_to.is_empty()
-            || !env.recipient_session_ids.is_empty())
+            || !env.recipient_session_ids.is_empty()
+            || env.schema == "comitia.request.v1")
     {
         require(db, a, cid, READ).await?;
     }
@@ -358,6 +371,7 @@ pub(super) async fn append(db: &mut Db, a: &Actor, q: Append) -> Result<Value> {
         {
             return Err(Error::Invalid);
         }
+        protocol::correlate(db, cid, &a.sid, env).await?;
         for sid in &env.recipient_session_ids {
             if !has_direct(db, sid, cid, READ).await? {
                 return Err(Error::Invalid);

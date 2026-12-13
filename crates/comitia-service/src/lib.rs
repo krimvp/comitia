@@ -2,6 +2,7 @@
 //! one database transaction. A wait starts a new read on every poll.
 mod auth;
 mod ops;
+mod presence;
 mod records;
 pub use comitia_storage::{Db, Error, Result, Row, Store, now, parse_time, timestamp};
 use rand::{RngCore, rngs::OsRng};
@@ -24,15 +25,27 @@ fn hash(raw: &str) -> String {
 }
 
 #[derive(Clone)]
-pub struct Service(Store);
+pub struct Service(Store, Option<std::sync::Arc<comitia_identity::Verifier>>);
 impl Service {
     pub fn new(store: Store) -> Self {
-        Self(store)
+        Self(store, None)
+    }
+
+    pub fn with_identity(mut self, verifier: comitia_identity::Verifier) -> Self {
+        self.1 = Some(std::sync::Arc::new(verifier));
+        self
     }
 
     pub async fn ready(&self) -> bool {
         matches!(
-            tokio::time::timeout(Duration::from_secs(2), self.0.begin(false)).await,
+            tokio::time::timeout(Duration::from_secs(2), async {
+                self.0
+                    .begin(false)
+                    .await?
+                    .one("SELECT id FROM principals LIMIT 1", &[])
+                    .await
+            })
+            .await,
             Ok(Ok(_))
         )
     }
@@ -66,12 +79,37 @@ impl Service {
         )
         .await?;
         db.exec("INSERT INTO sessions(id,principal_id,token_hash,expires_at,created_at) VALUES($1,$2,$3,ts($4),ts($5))",&[&sid,&pid,&hash(&secret),&expiry,&at]).await?;
-        records::audit(&mut db, &sid, "bootstrap", "", "").await?;
+        records::audit(&mut db, &sid, "bootstrap", "", "", false).await?;
         db.commit().await?;
         Ok(
             json!({"principal":{"ID":pid,"Name":name,"Admin":true,"CreatedAt":at},
             "credential":{"Session":{"ID":sid,"PrincipalID":pid,"CreatedAt":at,"ExpiresAt":expiry},"Token":secret}}),
         )
+    }
+
+    /// Only the offline operator CLI can request recovery. Existing sessions
+    /// and grants are never reactivated or copied onto the recovery session.
+    pub async fn recover_admin(&self, principal_id: &str) -> Result<Value> {
+        let mut db = self.0.begin(true).await?;
+        if db.is_postgres()
+            && db
+                .one(
+                    "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='comitia'
+             AND pg_catalog.pg_get_userbyid(nspowner)=current_user",
+                    &[],
+                )
+                .await?
+                .is_none()
+        {
+            return Err(Error::Forbidden);
+        }
+        let result = auth::recover(&mut db, principal_id).await?;
+        let sid = result["credential"]["session"]["id"]
+            .as_str()
+            .ok_or(Error::Internal)?;
+        records::audit(&mut db, sid, "recover-admin", "", principal_id, false).await?;
+        db.commit().await?;
+        Ok(result)
     }
 
     pub async fn call(&self, raw: &str, route: &str, mut body: Value) -> Result<Value> {
@@ -104,7 +142,7 @@ impl Service {
     }
 
     async fn once(&self, raw: &str, route: &str, body: Value) -> Result<Value> {
-        if raw.is_empty() || raw.len() > 1024 {
+        if raw.is_empty() || raw.len() > 4096 {
             return Err(Error::Unauthenticated);
         }
         let write = !matches!(
@@ -119,12 +157,40 @@ impl Service {
                 | "tasks/get"
                 | "tasks/list"
                 | "participants/list"
+                | "instances/list"
                 | "audit/list"
                 | "references/list"
                 | "server_info"
         );
+        let external = if raw.starts_with("ct_") {
+            None
+        } else {
+            Some(
+                self.1
+                    .as_ref()
+                    .and_then(|v| v.verify_with_expiry(raw))
+                    .ok_or(Error::Unauthenticated)?,
+            )
+        };
         let mut db = self.0.begin(write).await?;
-        let a = auth::authenticate(&mut db, raw).await?;
+        let federated = external.is_some();
+        let a = match external {
+            Some((sid, deadline)) => {
+                let actor = auth::federated(&mut db, sid, deadline).await?;
+                // Never let an expiring external login mint durable delegated credentials.
+                if route.starts_with("sessions/") || route.starts_with("grants/") {
+                    return Err(Error::Forbidden);
+                }
+                actor
+            }
+            None => {
+                let actor = auth::authenticate(&mut db, raw).await?;
+                if self.1.as_ref().is_some_and(|v| v.is_bound(&actor.sid)) {
+                    return Err(Error::Unauthenticated);
+                }
+                actor
+            }
+        };
         let cid = body["context_id"]
             .as_str()
             .or_else(|| body["reference"]["context_id"].as_str())
@@ -140,8 +206,10 @@ impl Service {
                 if body != json!({}) {
                     return Err(Error::Invalid);
                 }
-                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18","features":["agent_instances","task_status","wait_messages"]}})
+                json!({"server_info":{"version":env!("CARGO_PKG_VERSION"),"protocol_version":"2025-06-18","features":["agent_instances","task_status","wait_messages","presence"]}})
             }
+            "instances/list" => presence::list(&mut db, &a, body).await?,
+            "instances/resume" => presence::resume(&mut db, &a, body).await?,
             "audit/list" => records::list(&mut db, &a, body).await?,
             "references/list" | "references/add" => {
                 records::references(&mut db, &a, route, body).await?
@@ -154,14 +222,53 @@ impl Service {
         if write {
             let cid = response["context"]["id"]
                 .as_str()
+                .or_else(|| response["grant"]["context_id"].as_str())
                 .or_else(|| response["task"]["context_id"].as_str())
                 .or_else(|| response["claim"]["task"]["context_id"].as_str())
                 .unwrap_or(&cid);
-            let subject = ["grant", "message", "task", "reference", "principal"]
-                .into_iter()
-                .find_map(|k| response[k]["id"].as_str())
+            let subject = response["credential"]["session"]["id"]
+                .as_str()
+                .or_else(|| {
+                    [
+                        "grant",
+                        "message",
+                        "task",
+                        "reference",
+                        "principal",
+                        "workspace",
+                    ]
+                    .into_iter()
+                    .find_map(|k| response[k]["id"].as_str())
+                })
                 .unwrap_or(&subject);
-            records::audit(&mut db, &a.sid, route, cid, subject).await?;
+            let grant_context;
+            let cid = if route == "grants/revoke" {
+                grant_context = db
+                    .one("SELECT context_id FROM grants WHERE id=$1", &[subject])
+                    .await?
+                    .ok_or(Error::Internal)?
+                    .text(0)?;
+                &grant_context
+            } else {
+                cid
+            };
+            records::audit(&mut db, &a.sid, route, cid, subject, federated).await?;
+            if route == "sessions/delegate" {
+                for grant in response["grants"].as_array().ok_or(Error::Internal)? {
+                    records::audit(
+                        &mut db,
+                        &a.sid,
+                        route,
+                        grant["context_id"].as_str().ok_or(Error::Internal)?,
+                        grant["id"].as_str().ok_or(Error::Internal)?,
+                        federated,
+                    )
+                    .await?;
+                }
+            }
+        }
+        if federated && a.expires <= now() {
+            return Err(Error::Unauthenticated);
         }
         db.commit().await?;
         Ok(response)

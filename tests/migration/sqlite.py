@@ -89,6 +89,17 @@ def exercise(go, rust, root):
         finally:
             conn.close()
         check("db verify", False)
+    for table in ("sessions", "grants"):
+        db.write_bytes(original)
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute(f"UPDATE {table} SET revoked_at=''")
+            conn.commit()
+        target = root / "rejected.db"
+        before = snapshot()
+        result = subprocess.run([rust, "--db", target, "db", "import-sqlite", "--source", db],
+                                env={"HOME": str(root)}, capture_output=True, timeout=15)
+        if result.returncode == 0 or target.exists() or before != snapshot():
+            raise AssertionError(f"malformed revocation in {table} was not rejected cleanly")
     print("Go SQLite snapshot, version, schema, repair, integrity and read-only checks passed")
 
 

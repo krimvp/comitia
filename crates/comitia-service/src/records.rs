@@ -8,11 +8,12 @@ pub async fn audit(
     operation: &str,
     cid: &str,
     subject: &str,
+    federated: bool,
 ) -> Result<()> {
     db.exec(
-        "INSERT INTO audit_events(id,occurred_at,session_id,operation,context_id,subject_id)
-             VALUES ($1,ts($2),$3,$4,NULLIF($5,''),NULLIF($6,''))",
-        &[&id(), &timestamp(db.now), sid, operation, cid, subject],
+        "INSERT INTO audit_events(id,occurred_at,session_id,operation,context_id,subject_id,authentication)
+             VALUES ($1,ts($2),$3,$4,NULLIF($5,''),NULLIF($6,''),$7)",
+        &[&id(), &timestamp(db.now), sid, operation, cid, subject, if federated {"oidc"} else {"session"}],
     )
     .await?;
     Ok(())
@@ -21,6 +22,7 @@ pub async fn audit(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
+    #[serde(default)]
     context_id: String,
     #[serde(default)]
     after_id: String,
@@ -41,13 +43,28 @@ pub async fn list(db: &mut Db, a: &Actor, body: Value) -> Result<Value> {
         return Err(Error::Forbidden);
     }
     let p: Page = decode(body)?;
-    require(db, a, &p.context_id, 1).await?;
+    if !p.context_id.is_empty() {
+        require(db, a, &p.context_id, 1).await?;
+    }
     let limit = p.limit()?;
+    if !p.after_id.is_empty()
+        && (p.after_id.len() != 32
+            || !p.after_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || db
+                .one(
+                    "SELECT 1 FROM audit_events WHERE id=$1 AND COALESCE(context_id,'')=$2",
+                    &[&p.after_id, &p.context_id],
+                )
+                .await?
+                .is_none())
+    {
+        return Err(Error::Invalid);
+    }
     let rows = db
         .rows(
-            "SELECT id,occurred_at,session_id,operation,subject_id FROM audit_events
-        WHERE context_id=$1 AND ($2='' OR (occurred_at,id) >
-          (SELECT occurred_at,id FROM audit_events WHERE id=$2 AND context_id=$1))
+            "SELECT id,occurred_at,session_id,operation,subject_id,authentication FROM audit_events
+        WHERE COALESCE(context_id,'')=$1 AND ($2='' OR (occurred_at,id) >
+          (SELECT occurred_at,id FROM audit_events WHERE id=$2 AND COALESCE(context_id,'')=$1))
         ORDER BY occurred_at,id LIMIT CAST($3 AS BIGINT)",
             &[&p.context_id, &p.after_id, &(limit + 1).to_string()],
         )
@@ -57,7 +74,7 @@ pub async fn list(db: &mut Db, a: &Actor, body: Value) -> Result<Value> {
     for r in rows.into_iter().take(limit) {
         entries.push(
             json!({"id":r.text(0)?,"occurred_at":r.text(1)?,"session_id":r.text(2)?,
-            "operation":r.text(3)?,"subject_id":r.optional(4)?}),
+            "operation":r.text(3)?,"subject_id":r.optional(4)?,"authentication":r.text(5)?}),
         );
     }
     Ok(json!({"events":entries,"has_more":more,"next_after":entries.last().map(|r|&r["id"])}))

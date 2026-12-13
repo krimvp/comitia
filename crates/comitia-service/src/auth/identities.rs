@@ -38,6 +38,8 @@ pub(super) struct Assign {
     #[serde(default)]
     name: String,
     role: String,
+    #[serde(default)]
+    federated_only: bool,
     ttl_seconds: i64,
 }
 
@@ -46,6 +48,7 @@ pub(super) async fn assign(db: &mut Db, a: &Actor, req: Assign) -> Result<Value>
     let cid = &req.context_id;
     if cid.is_empty()
         || name.is_empty() == req.session_id.is_empty()
+        || (req.federated_only && !req.session_id.is_empty())
         || name.len() > 128
         || !(1..=86400).contains(&req.ttl_seconds)
     {
@@ -68,7 +71,9 @@ pub(super) async fn assign(db: &mut Db, a: &Actor, req: Assign) -> Result<Value>
         check_depth(db, &a.sid).await?;
         let p = principal(db, name).await?;
         let (sid, raw) = session(db, &p, &a.sid, expires).await?;
-        out["token"] = Value::String(raw);
+        if !req.federated_only {
+            out["token"] = Value::String(raw);
+        }
         sid
     } else {
         let sid = req.session_id;
@@ -180,6 +185,9 @@ pub(super) struct Mint {
 
 pub(super) async fn mint(db: &mut Db, a: &Actor, req: Mint) -> Result<Value> {
     a.require_admin()?;
+    if req.ttl_seconds > 31_536_000.0 {
+        return Err(Error::Invalid);
+    }
     let expires = deadline(db, req.ttl_seconds)?;
     let pid = req.principal_id;
     if db
@@ -428,4 +436,31 @@ pub(super) async fn grant(db: &mut Db, a: &Actor, req: GrantRequest) -> Result<V
     active(db, &cid).await?;
     let g = issue(db, a, &sid, &cid, permissions, expires, parent).await?;
     Ok(json!({"grant":grant_json(db,g,&cid,parent)}))
+}
+
+pub(crate) async fn recover(db: &mut Db, pid: &str) -> Result<Value> {
+    if db
+        .one(
+            "SELECT 1 FROM principals WHERE id=$1 AND admin=TRUE",
+            &[pid],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(Error::Forbidden);
+    }
+    if db
+        .one(
+            "SELECT 1 FROM sessions s JOIN principals p ON p.id=s.principal_id
+         WHERE p.admin=TRUE AND s.revoked_at IS NULL AND s.expires_at>ts($1) LIMIT 1",
+            &[&timestamp(db.now)],
+        )
+        .await?
+        .is_some()
+    {
+        return Err(Error::Conflict);
+    }
+    let expires = db.now + TimeDelta::minutes(15);
+    let (sid, raw) = session(db, pid, "", expires).await?;
+    Ok(json!({"credential":credential(db,&sid,pid,"",expires,raw)}))
 }
