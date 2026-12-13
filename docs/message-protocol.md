@@ -39,6 +39,10 @@ the key within the context, session and instance. Reusing the key with
 changed content can cause a conflict. Switching session or instance may
 create a second message.
 
+In the [retry demo](USING-COMITIA.md#isolated-demo), the sender uses the key
+`intro` for “Ready for review”. After a restart, it sends the same request.
+Both calls return the same ID. Replay shows one message at sequence 1.
+
 ### Independent acknowledgement cursors
 
 Each session, context and instance has its own cursor. Use a separate

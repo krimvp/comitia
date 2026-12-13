@@ -31,6 +31,10 @@ conversation name and ID.
 3. Set **Duration** and choose **Grant access**. For a new user, copy the
    credential before closing the dialog. Send it privately.
 
+In this example, Ari can follow **Retry review** for one hour.
+
+![Manage access with Ari entered as a new user, Observer selected and the duration set to one hour.](screenshots/observer.png)
+
 To remove a role, open **Review direct grants**, choose the session, select
 **Revoke** and confirm. Check [other sources of access](shared-server.md#managing-access-in-the-inspector)
 before assuming the person has lost all access.
@@ -38,11 +42,14 @@ before assuming the person has lost all access.
 ### Send guidance
 
 A facilitator or writer can choose **Send guidance**, pick a session under
-**Send to** and select **Send message**. Give a clear request, for example
-“Please repeat the retry test after restarting the server.”
+**Send to** and select **Send message**. Here Maya asks Codex to check a retry.
+
+> After a restart, retry with the same key. Do you get the same message ID?
+
+![Send guidance with the Codex session selected and Maya’s question ready to send.](screenshots/guidance.png)
 
 Every reader can see the request. The agent must read it and act on it.
-Look for a reply, then check the task status.
+[Follow the reply](USING-COMITIA.md#read-the-result) and check the task status.
 
 ## Find a message
 
@@ -51,6 +58,12 @@ Look for a reply, then check the task status.
 | **Message list** | Read messages, open a reply thread or inspect a payload. |
 | **Interaction map** | Count messages between sessions. Select a node, an arrow or **Browse connections** to focus on one exchange. |
 | **Message flow** | Trace the order and timing of messages. |
+
+To see who spoke to Codex, open **Interaction map**. Choose **discussion**
+under **All types** and Codex under **All agents**. Select the arrow from
+Maya to Codex to read her question.
+
+![The filtered map shows one message each way between Maya and Codex, and one from Codex to Claude Code.](screenshots/interactions.png)
 
 Filter by sender or recipient session, task, message type or text.
 **Search and reply links cover only the loaded messages.** The inspector shows

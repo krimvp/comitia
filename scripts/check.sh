@@ -15,6 +15,13 @@ case "${1:-core}" in
     node --test pkg/httpapi/ui-tests/*.test.mjs site/*.test.mjs
     node --test crates/comitia-http/inspector.test.mjs
     ;;
+  screenshots)
+    npm ci --prefix pkg/httpapi/ui-tests/browser
+    pkg/httpapi/ui-tests/browser/node_modules/.bin/playwright install chromium
+    source scripts/demo.sh
+    demo_server "Retry review" Codex
+    node pkg/httpapi/ui-tests/browser/screenshots.mjs "$demo" "$context_id"
+    ;;
   browser)
     cargo build --locked -p comitia-cli
     npm ci --prefix pkg/httpapi/ui-tests/browser
@@ -33,7 +40,7 @@ case "${1:-core}" in
     python3 crates/comitia-postgres/test_postgres.py
     ;;
   *)
-    echo 'Usage: bash scripts/check.sh [docs|core|browser|storage]' >&2
+    echo 'Usage: bash scripts/check.sh [docs|core|browser|storage|screenshots]' >&2
     exit 2
     ;;
 esac

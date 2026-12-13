@@ -26,6 +26,8 @@ Use the [check script](scripts/check.sh) for work that crosses a boundary. Run t
 | `bash scripts/check.sh storage` | Protocol, import, SQLite and PostgreSQL | Docker, OpenSSL and jq |
 | `bash scripts/check.sh browser` | Inspector and landing page in Chromium | Node 22 and npm. The script installs locked test packages and Chromium. |
 
+After changing the inspector, run `bash scripts/check.sh screenshots` with the demo and browser tools. Review the [images](docs/screenshots/) and update their descriptions. The [capture script](pkg/httpapi/ui-tests/browser/screenshots.mjs) uses a temporary database. Session IDs and times change each run.
+
 Use disposable homes, private directories, test databases and free ports. Never run tests against someone's service. For releases, follow the [deployment checks](deploy/rust/README.md) on an isolated host.
 
 ## Change a protocol operation

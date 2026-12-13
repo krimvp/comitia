@@ -120,6 +120,8 @@ class OnboardingContracts(unittest.TestCase):
                         self.assertIsNone(process.poll(), 'demo stopped before it was ready')
                         self.assertLess(time.monotonic(), deadline)
                         time.sleep(0.1)
+                    expected = block(read('docs/USING-COMITIA.md'), '## Isolated demo', 'text')
+                    self.assertIn(expected, log.read_text())
                     url = re.search(r'^Inspector (http://127[.]0[.]0[.]1:\d+/ui/)$', log.read_text(), re.M)[1]
                     with urllib.request.urlopen(url, timeout=5) as response:
                         self.assertIn(b'Comitia', response.read())
