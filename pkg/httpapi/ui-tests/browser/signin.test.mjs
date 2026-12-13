@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, randomBytes, sign, createHash} from 'node:crypto';
 import {createServer} from 'node:https';
+import {request} from 'node:http';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {execFileSync, spawn} from 'node:child_process';
@@ -18,7 +19,18 @@ test('inspector exchanges a one-time PKCE code for a verified short-lived access
   {skip:!binary, timeout:45000}, async t => {
   const {chromium} = await import(process.env.COMITIA_PLAYWRIGHT_MODULE || 'playwright');
   const home = await mkdtemp(join(tmpdir(), 'comitia-browser-auth-'));
-  t.after(() => rm(home, {recursive:true, force:true}));
+  const servers = [];
+  let browser, daemon;
+  t.after(async () => {
+    // Drop browser streams before stopping their gateway and database.
+    await browser?.close();
+    for (const server of servers) {
+      server.close();
+      server.closeAllConnections();
+    }
+    if (daemon?.exitCode===null && daemon.kill()) await once(daemon, 'exit');
+    await rm(home, {recursive:true, force:true});
+  });
   const env = {HOME:home, PATH:process.env.PATH};
   const command = (...args) => JSON.parse(execFileSync(resolve(binary),
     ['--db','fixture.db', ...args], {cwd:home, env, stdio:['ignore','pipe','ignore']}));
@@ -43,21 +55,29 @@ test('inspector exchanges a one-time PKCE code for a verified short-lived access
     const server = createServer(tls, handler);
     server.listen(0,'127.0.0.1');
     await once(server,'listening');
-    t.after(() => { server.closeAllConnections(); server.close(); });
+    servers.push(server);
     return 'https://127.0.0.1:' + server.address().port;
   }
   let backend;
-  const origin = await listen(async (req,res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
+  const origin = await listen((req,res) => {
+    // Forward the inspector's event stream without buffering. Cancelling a
+    // tab's subscription must also close its upstream connection.
     const headers = {};
-    for (const field of ['content-type','authorization','origin']) {
+    for (const field of ['accept','content-type','authorization','origin']) {
       if (req.headers[field]) headers[field] = req.headers[field];
     }
-    const result = await fetch(backend+req.url, {method:req.method, headers,
-      body:req.method==='POST' ? Buffer.concat(chunks) : undefined});
-    res.writeHead(result.status,Object.fromEntries(result.headers));
-    res.end(Buffer.from(await result.arrayBuffer()));
+    const upstream = request(backend+req.url, {method:req.method, headers, agent:false}, result => {
+      res.writeHead(result.statusCode, result.headers);
+      result.on('error', () => res.destroy());
+      result.pipe(res);
+    });
+    upstream.on('error', () => {
+      if (res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else res.writeHead(502).end();
+    });
+    res.on('close', () => upstream.destroy());
+    req.pipe(upstream);
   });
   let {publicKey, privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
   let jwk = {kid:'one', alg:'RS256', use:'sig', ...publicKey.export({format:'jwk'})};
@@ -120,18 +140,16 @@ redirect_uri = "${origin}/ui/"
 issuer_ca_pem = '''${await readFile(join(home,'ca.crt'),'utf8')}'''
 `;
   await writeFile(join(home,'policy.toml'),policy,{mode:0o600});
-  const daemon = spawn(resolve(binary),['--db','fixture.db','--identity-policy','policy.toml',
+  daemon = spawn(resolve(binary),['--db','fixture.db','--identity-policy','policy.toml',
     'serve','--listen','127.0.0.1:0'],{cwd:home, env, stdio:['ignore','ignore','pipe']});
-  t.after(() => {if(daemon.exitCode===null) daemon.kill();});
   for await (const line of daemon.stderr.iterator({destroyOnReturn:false})) {
     const address = line.toString().match(/listen="(127\.0\.0\.1:\d+)"/);
     if (address) {backend = 'http://'+address[1];break;}
   }
   daemon.stderr.resume();
   assert.ok(backend, 'fixture server failed to start');
-  const browser = await chromium.launch({headless:true,
+  browser = await chromium.launch({headless:true,
     ...(process.env.COMITIA_CHROMIUM?{executablePath:process.env.COMITIA_CHROMIUM}:{})});
-  t.after(()=>browser.close());
   const page = await browser.newPage({ignoreHTTPSErrors:true});
   page.setDefaultTimeout(6000);
   await page.goto(origin+'/ui/');
@@ -148,8 +166,10 @@ issuer_ca_pem = '''${await readFile(join(home,'ca.crt'),'utf8')}'''
     assert.equal(await page.evaluate(()=>location.hash.length+sessionStorage.length+localStorage.length),0);
   }
   mode = 'ok';
+  const live = page.waitForResponse(r=>r.url()===origin+'/v1/contexts/changes');
   await page.click('#sso');
   await page.waitForSelector('#context-title:text("Release review")');
+  assert.match((await live).headers()['content-type'], /^text\/event-stream/);
   assert.equal(requests,1);
   assert.equal(exchanges,2);
   assert.equal(await page.evaluate(()=>location.hash.length+sessionStorage.length+localStorage.length),0);
