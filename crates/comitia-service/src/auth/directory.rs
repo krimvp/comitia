@@ -50,8 +50,11 @@ pub(crate) async fn login(
     login: &VerifiedIdentity,
     writable: bool,
 ) -> Result<Option<Actor>> {
+    if let Some(actor) = agents::login(db, login).await? {
+        return Ok(Some(actor));
+    }
     if let Some(sid) = &login.session_id {
-        if managed(db, sid).await? {
+        if managed(db, sid).await? || agents::registered(db, sid).await? {
             return Err(Error::Unauthenticated);
         }
         return federated(db, sid.clone(), login.expires).await.map(Some);

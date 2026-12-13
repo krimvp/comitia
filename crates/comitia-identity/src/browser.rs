@@ -112,6 +112,10 @@ fn keys(set: KeySet) -> Option<HashMap<String, Vec<u8>>> {
 }
 
 impl Provider {
+    pub(super) fn client_id(&self) -> &str {
+        &self.config.client_id
+    }
+
     pub fn new(config: Browser) -> Result<Self, &'static str> {
         let callback = Url::parse(&config.redirect_uri).map_err(|_| INVALID)?;
         if !valid_issuer(&config.redirect_uri)

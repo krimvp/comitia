@@ -33,6 +33,15 @@ struct Policy {
     #[serde(default)]
     group_roles: Vec<GroupRole>,
     browser: Option<Browser>,
+    #[serde(default)]
+    agents: Agents,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agents {
+    enabled: bool,
+    provisioner_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +59,9 @@ pub struct VerifiedIdentity {
     pub subject: String,
     pub groups: Vec<String>,
     pub roles: Vec<(String, String)>,
-    client_id: Option<String>,
+    pub client_id: Option<String>,
+    pub issued_at: u64,
+    pub agent_eligible: bool,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +115,7 @@ pub struct Verifier {
     sessions: HashSet<String>,
     group_roles: Vec<GroupRole>,
     provider: Option<Provider>,
+    agents: Agents,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -201,7 +213,20 @@ impl Verifier {
                 .is_some_and(|group| !valid_name(group))
             || !(1..=900).contains(&max_age)
             || policy.keys.is_empty() != policy.browser.is_some()
-            || (policy.bindings.is_empty() && policy.group_roles.is_empty())
+            || (policy.bindings.is_empty()
+                && policy.group_roles.is_empty()
+                && !policy.agents.enabled)
+            || policy
+                .agents
+                .provisioner_sha256
+                .as_ref()
+                .is_some_and(|digest| {
+                    !policy.agents.enabled
+                        || digest.len() != 64
+                        || !digest
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
             || policy.group_roles.len() > 256
         {
             return Err(INVALID);
@@ -237,8 +262,27 @@ impl Verifier {
             bindings: policy.bindings,
             sessions,
             provider,
+            agents: policy.agents,
             group_roles: policy.group_roles,
         })
+    }
+
+    pub fn agent_issuer(&self) -> Option<&str> {
+        self.agents.enabled.then_some(self.issuer.as_str())
+    }
+
+    pub fn provisioner_digest(&self) -> Option<&str> {
+        self.agents.provisioner_sha256.as_deref()
+    }
+
+    pub fn permits_agent(&self, subject: &str, client_id: &str) -> bool {
+        self.agents.enabled
+            && !self.bindings.contains_key(subject)
+            && valid_name(client_id)
+            && self
+                .provider
+                .as_ref()
+                .is_none_or(|p| p.client_id() != client_id)
     }
 
     pub fn is_bound(&self, sid: &str) -> bool {
@@ -267,6 +311,15 @@ impl Verifier {
     /// Online keys are refreshed before taking a database connection. Static
     /// policies perform no network access, even if a token has an unknown kid.
     pub async fn verify_identity(&self, token: &str) -> Option<VerifiedIdentity> {
+        let identity = self.verify_request(token).await?;
+        // Never allow an unbound machine candidate through browser exchange.
+        (!identity.agent_eligible && (identity.session_id.is_some() || !identity.roles.is_empty()))
+            .then_some(identity)
+    }
+
+    /// The caller must match machine candidates to a live registry record
+    /// inside the same transaction used to access application data.
+    pub async fn verify_request(&self, token: &str) -> Option<VerifiedIdentity> {
         let kid = token_header(token)?.kid;
         let metadata;
         let key = if let Some(provider) = &self.provider {
@@ -315,6 +368,16 @@ impl Verifier {
         if !valid_name(&claims.sub) {
             return None;
         }
+        // Enabling workload identities reserves non-browser clients for
+        // the registry, even if a token also carries human group claims.
+        let agent_eligible = self.agents.enabled
+            && claims
+                .client_id
+                .as_deref()
+                .is_some_and(|id| self.provider.as_ref().is_none_or(|p| p.client_id() != id));
+        if agent_eligible && !self.permits_agent(&claims.sub, claims.client_id.as_deref()?) {
+            return None;
+        }
         let session_id = self.bindings.get(&claims.sub).cloned();
         let mut roles = std::collections::BTreeMap::new();
         if session_id.is_none() {
@@ -328,7 +391,7 @@ impl Verifier {
                     }
                 }
             }
-            if roles.is_empty() {
+            if roles.is_empty() && !agent_eligible {
                 return None;
             }
         }
@@ -340,6 +403,8 @@ impl Verifier {
             issuer: claims.iss,
             roles: roles.into_iter().collect(),
             client_id: claims.client_id,
+            issued_at: claims.iat,
+            agent_eligible,
         })
     }
 }

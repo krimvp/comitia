@@ -178,6 +178,8 @@ impl Service {
                 | "participants/list"
                 | "instances/list"
                 | "users/list"
+                | "agents/list"
+                | "agents/pending"
                 | "audit/list"
                 | "references/list"
                 | "server_info"
@@ -197,6 +199,13 @@ impl Service {
     }
 
     async fn transaction(&self, raw: &str, route: &str, body: Value, write: bool) -> Result<Value> {
+        if matches!(route, "agents/sync" | "agents/pending") {
+            let policy = self.identity().ok_or(Error::Unauthenticated)?;
+            let mut db = self.0.begin(write).await?;
+            let result = auth::agents::provision(&mut db, raw, route, body, policy).await?;
+            db.commit().await?;
+            return Ok(result);
+        }
         let external = if raw.starts_with("ct_") {
             None
         } else {
@@ -204,7 +213,7 @@ impl Service {
                 self.1
                     .as_ref()
                     .ok_or(Error::Unauthenticated)?
-                    .verify_identity(raw)
+                    .verify_request(raw)
                     .await
                     .ok_or(Error::Unauthenticated)?,
             )
@@ -241,7 +250,15 @@ impl Service {
             .find_map(|k| body[k].as_str())
             .unwrap_or_default()
             .to_owned();
+        let audit_route = if route == "agents/update" {
+            format!("agents/{}", body["action"].as_str().ok_or(Error::Invalid)?)
+        } else {
+            route.to_owned()
+        };
         let response = match route {
+            "agents/create" | "agents/update" | "agents/list" => {
+                auth::agents::manage(&mut db, &a, route, body, self.identity()).await?
+            }
             "storage_status" => {
                 if !a.admin {
                     return Err(Error::Forbidden);
@@ -263,7 +280,7 @@ impl Service {
                     "instance_claims","task_mutation_receipts","task_claim_recovery","task_result_fencing",
                     "message_schema_discovery","durable_requests","merge_certificates","wait_messages","context_changes",
                     "context_tools","grant_tools","build_provenance","replay_filters","strict_recipients",
-                    "storage_status","delegated_sessions","presence","context_references","conversation_roles","federated_directory"
+                    "storage_status","delegated_sessions","presence","context_references","conversation_roles","federated_directory","agent_registry"
                 ]}})
             }
             "contexts/changes" => ops::messages::sequence(&mut db, &a, &cid).await?,
@@ -289,6 +306,11 @@ impl Service {
             let subject = response["credential"]["session"]["id"]
                 .as_str()
                 .or_else(|| {
+                    (route == "agents/create")
+                        .then(|| response["session_id"].as_str())
+                        .flatten()
+                })
+                .or_else(|| {
                     [
                         "grant",
                         "message",
@@ -312,7 +334,7 @@ impl Service {
             } else {
                 cid
             };
-            records::audit(&mut db, &a.sid, route, cid, subject, federated).await?;
+            records::audit(&mut db, &a.sid, &audit_route, cid, subject, federated).await?;
             if route == "messages/append" || route.starts_with("tasks/") {
                 changed_bucket = Some(wait::bucket(cid));
             }
@@ -335,7 +357,9 @@ impl Service {
         }
         db.commit().await?;
         // Revocation can affect readers of any child conversation.
-        if changed_bucket.is_some() || matches!(route, "sessions/revoke" | "grants/revoke") {
+        if changed_bucket.is_some()
+            || matches!(route, "sessions/revoke" | "grants/revoke" | "agents/update")
+        {
             self.3.publish(&self.0, changed_bucket).await;
         }
         Ok(response)

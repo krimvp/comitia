@@ -568,3 +568,76 @@ async fn session_lineage_limits_native_federated_and_indirect_authority() {
     );
     assert!(!has_direct(&mut db, sid, &f.cid, READ).await.unwrap());
 }
+
+#[tokio::test]
+async fn registered_native_agent_rotation_and_lifecycle() {
+    let f = Fixture::new().await;
+    let create = json!({"name":"reviewer","owner":"Security","mode":"native","role":"reader","context_id":f.cid});
+    let agent = f
+        .svc
+        .call(&f.owner, "agents/create", create.clone())
+        .await
+        .unwrap();
+    let sid = &agent["session_id"];
+    let secret = agent["token"].as_str().unwrap();
+    let access = json!({"context_id":f.cid});
+    let send = json!({"context_id":f.cid,"message":{"body":"test","dedupe_key":"native"}});
+    assert_eq!(
+        f.svc.call(secret, "agents/create", create).await,
+        Err(Error::Forbidden)
+    );
+    f.svc
+        .call(secret, "contexts/get", access.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.svc.call(secret, "messages/append", send.clone()).await,
+        Err(Error::Forbidden)
+    );
+    let change = |action: &str, role: &str| {
+        let mut req = json!({"context_id":f.cid,"session_id":sid,"action":action});
+        if !role.is_empty() {
+            req["role"] = json!(role)
+        }
+        f.svc.call(&f.owner, "agents/update", req)
+    };
+    change("access", "worker").await.unwrap();
+    f.svc.call(secret, "messages/append", send).await.unwrap();
+    let list = f
+        .svc
+        .call(&f.owner, "agents/list", access.clone())
+        .await
+        .unwrap();
+    assert_eq!(list["agents"][0]["role"], "worker");
+    assert!(!list.to_string().contains(secret));
+    let rotated = change("rotate", "").await.unwrap();
+    let fresh = rotated["token"].as_str().unwrap();
+    assert_eq!(
+        f.svc.call(secret, "server_info", json!({})).await,
+        Err(Error::Unauthenticated)
+    );
+    assert_eq!(
+        f.svc
+            .call(fresh, "contexts/access", access.clone())
+            .await
+            .unwrap()["session_id"],
+        *sid
+    );
+    change("disable", "").await.unwrap();
+    assert_eq!(
+        f.svc.call(fresh, "server_info", json!({})).await,
+        Err(Error::Unauthenticated)
+    );
+    change("enable", "").await.unwrap();
+    change("access", "none").await.unwrap();
+    assert_eq!(
+        f.svc.call(fresh, "contexts/get", access).await,
+        Err(Error::Forbidden)
+    );
+    change("retire", "").await.unwrap();
+    assert_eq!(change("enable", "").await, Err(Error::Conflict));
+    assert_eq!(
+        f.svc.call(fresh, "server_info", json!({})).await,
+        Err(Error::Unauthenticated)
+    );
+}

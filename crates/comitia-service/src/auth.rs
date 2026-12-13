@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+pub(crate) mod agents;
 mod contexts;
 pub(crate) mod directory;
 mod identities;
@@ -83,7 +84,7 @@ async fn session_actor(db: &mut Db, lookup: Lookup, value: &str) -> Result<Actor
         ),
         Lookup::Federated => ("id=$1", Error::Unauthenticated, Error::Unauthenticated),
         Lookup::GrantTarget { admin } => (
-            "id=$1",
+            "id=$1 AND NOT EXISTS (SELECT 1 FROM agents WHERE session_id=$1)",
             if admin {
                 Error::NotFound
             } else {
@@ -117,6 +118,10 @@ async fn session_actor(db: &mut Db, lookup: Lookup, value: &str) -> Result<Actor
 pub async fn authenticate(db: &mut Db, raw: &str) -> Result<Actor> {
     if raw.is_empty() {
         return Err(Error::Unauthenticated);
+    }
+    if raw.starts_with("ct_agent_") {
+        let sid = db.one("SELECT session_id FROM agents WHERE mode='native' AND status='active' AND token_hash=$1",&[&hash(raw)]).await?.ok_or(Error::Unauthenticated)?.text(0)?;
+        return session_actor(db, Lookup::Federated, &sid).await;
     }
     session_actor(db, Lookup::Token, &hash(raw)).await
 }
@@ -237,6 +242,16 @@ async fn direct(db: &mut Db, sid: &str, cid: &str) -> Result<Vec<Grant>> {
 }
 
 pub async fn addressable(db: &mut Db, sid: &str, cid: &str, permission: i64) -> Result<bool> {
+    if db
+        .one(
+            "SELECT 1 FROM agents WHERE session_id=$1 AND (status<>'active' OR generation<>synced)",
+            &[sid],
+        )
+        .await?
+        .is_some()
+    {
+        return Ok(false);
+    }
     Ok(has_direct(db, sid, cid, permission).await?
         || (permission == READ && directory::addressable(db, sid, cid).await?))
 }

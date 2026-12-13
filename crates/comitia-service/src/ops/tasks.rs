@@ -72,7 +72,7 @@ impl Task {
 
     async fn live(&self, db: &mut Db) -> Result<bool> {
         Ok(self.unexpired(db)?
-            && has_direct(db, &self.lease_owner_session_id, &self.context_id, CLAIM).await?)
+            && addressable(db, &self.lease_owner_session_id, &self.context_id, CLAIM).await?)
     }
 
     fn holder(&self, sid: &str, raw: &str) -> bool {

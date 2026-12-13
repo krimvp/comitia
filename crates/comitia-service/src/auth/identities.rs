@@ -193,6 +193,8 @@ pub(super) async fn mint(db: &mut Db, a: &Actor, req: Mint) -> Result<Value> {
     if db
         .one(
             "SELECT 1 FROM federated_users u JOIN sessions s ON u.session_id=s.id
+               WHERE s.principal_id=$1
+             UNION SELECT 1 FROM agents a JOIN sessions s ON a.session_id=s.id
                WHERE s.principal_id=$1",
             &[&pid],
         )
@@ -245,6 +247,10 @@ pub(super) struct RevokeSession {
 
 pub(super) async fn revoke_session(db: &mut Db, a: &Actor, req: RevokeSession) -> Result<Value> {
     let target = &req.session_id;
+    if agents::registered(db, target).await? {
+        a.require_admin()?;
+        return agents::retire(db, a, target).await;
+    }
     let row = db
         .one("SELECT parent_id FROM sessions WHERE id=$1", &[target])
         .await?

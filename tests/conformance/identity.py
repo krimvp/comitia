@@ -2,6 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
 import secrets
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import time
 
+from agents import exercise_agents
 from run import check, serve
 
 
@@ -41,10 +43,14 @@ def exercise(binary, home, postgres=None):
     openssl("genrsa", "-out", "private.pem", "2048")
     n = openssl("rsa", "-in", "private.pem", "-modulus", "-noout").decode().split("=")[1]
     policy = Path(home) / "policy.toml"
+    provisioner = "cp_" + secrets.token_hex(32)
     sid = human["grant"]["session_id"]
     policy.write_text(f'''issuer = "https://login.example.org/team"
 audience = "urn:comitia:test"
 required_group = "staff"
+[agents]
+enabled = true
+provisioner_sha256 = "{hashlib.sha256(provisioner.encode()).hexdigest()}"
 [[group_roles]]
 group = "reviewers"
 context_id = "{cid}"
@@ -68,10 +74,12 @@ reader = "{reader['grant']['session_id']}"
     subprocess.run([binary, *db, "config", "validate"], cwd=home, env={"HOME": home},
                    stdout=subprocess.DEVNULL, check=True)
 
-    def issue(subject="human", group="staff", lifetime=300):
+    def issue(subject="human", group="staff", lifetime=300, *, client_id=None):
         now = int(time.time())
         claims = {"iss": "https://login.example.org/team", "aud": "urn:comitia:test",
                   "sub": subject, "groups": group if isinstance(group, list) else [group], "iat": now, "exp": now + lifetime}
+        if client_id is not None:
+            claims["client_id"] = client_id
         header = {"alg": "RS256", "kid": "key1", "typ": "at+jwt"}
         data = ".".join(encode(json.dumps(v).encode()) for v in (header, claims))
         sig = openssl("dgst", "-sha256", "-sign", "private.pem", data=data.encode())
@@ -147,6 +155,7 @@ reader = "{reader['grant']['session_id']}"
             other.post(lead, "contexts/list", error="unauthenticated")
         post(issue("new-person", ["staff", "leads"]), "contexts/list", error="unauthenticated")
         check(post(admin, "users/list")["users"][0]["revoked_at"], "revocation tombstone")
+        exercise_agents(post, admin, provisioner, issue, cid, second)
 
 
 if __name__ == "__main__":
@@ -156,4 +165,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home:
         exercise(args.binary.resolve(), home, args.postgres_url_file)
-    print("Signed access tokens, revocation during wait, presence and audit checks passed")
+    print("Signed access tokens, agent lifecycle, revocation during wait, presence and audit checks passed")
