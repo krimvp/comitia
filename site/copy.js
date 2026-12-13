@@ -5,8 +5,10 @@ const status = document.getElementById("copy-status");
 button.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(prompt.textContent);
+    status.setAttribute("data-copied", "");
     status.textContent = "Setup prompt copied.";
   } catch {
+    status.removeAttribute("data-copied");
     prompt.focus();
     const range = document.createRange();
     range.selectNodeContents(prompt);

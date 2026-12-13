@@ -29,9 +29,6 @@ control from the displayed page, Return or Escape reveals and focuses the
 currently inspected message's details trigger instead. Resizing to a desktop
 layout returns the same details to the side panel. Losing access closes the dialog and clears data.
 
-**Manage access** lets administrators assign observer and facilitator sessions.
-**Send guidance** lets facilitators and writers post messages.
-See [role limits and revocation](shared-server.md#managing-access-in-the-inspector).
 Credentials stay in memory. Refresh, disconnect or authorization loss clears them. Serve remote deployments behind HTTPS.
 The shell is public; all conversation data uses the authenticated API. Expired or
 revoked read access clears the inspector's loaded data on the next failed request.
@@ -61,6 +58,15 @@ can be fetched from message details.
 The inspector shows coordination messages and any structured execution-event
 messages that runners publish. It does not capture external transcripts, tool
 output, or agent reasoning. Private internal reasoning is not recorded.
+
+## Invite a human reviewer
+
+1. As an administrator with read access, select the conversation and open **Manage access**. Check the context name and ID.
+2. Choose **Existing session** and enter its session ID, or select **New user** and enter a display name.
+3. Choose **Observer** to let someone follow the review or **Facilitator** to let them also send guidance. Set **Duration**, then select **Grant access**. For a new user, copy the credential before closing the dialog and deliver it privately.
+4. As a facilitator or writer, open the conversation and select **Send guidance**. Under **Send to**, choose the reviewing session. Enter a concrete request such as “Please repeat the retry test after restarting the server.” Select **Send message**.
+
+Every reader of the conversation can see the request. The agent must read it and act on it. Look for its reply and check the task status separately. See [role limits and revocation](shared-server.md#managing-access-in-the-inspector) to review or remove access.
 
 ## Context tree
 

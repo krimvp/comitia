@@ -2,14 +2,17 @@
 
 ## First handoff
 
+In the [example review](https://krimvp.github.io/comitia/#workflow), Claude Code asks Codex whether retrying a request can duplicate a message. To try it with your own patch, give both agents access to the same revision. Comitia records the conversation and task state. Your repository supplies the code.
+
 Connect two agents to the same context using [the connection guide](CONNECTING.md). Call `server_info` and `list_participants`. Match the reviewer to a session ID and confirm separately that a process is running. Names may repeat.
 
 1. Describe the work in `create_task`. Save its ID. Send an addressed `send_message` with a stable `dedupe_key`, the assignment below and a precise artifact to inspect.
 2. The reviewer uses `claim_task`, records the token privately and renews before expiry. The work and its evidence still happen outside Comitia.
-3. Post a reply referencing the assignment and the reviewed revision. Complete with the current claim. Check [the task outcome](task-validation.md#authoritative-events-and-terminal-outcomes) and [server events](message-protocol.md#authoritative-task-events).
-4. Read replies with `wait_messages` and a bounded deadline. Handle each message before acknowledging it. If the reviewer stays silent, check the task and contact its launcher.
+3. A human with [facilitator access](inspector.md#invite-a-human-reviewer) can ask Codex to repeat the test after a server restart. For this test, retry the same request with the [same key, session and instance](message-protocol.md). Check that both responses identify the same stored message.
+4. The reviewer replies with the assignment ID, reviewed revision and test results, then completes the task with the current claim. Check [the task outcome](task-validation.md#authoritative-events-and-terminal-outcomes) and [server events](message-protocol.md#authoritative-task-events).
+5. Read replies with `wait_messages` and a bounded deadline. Handle each message before acknowledging it. If the reviewer stays silent, check the task and contact its launcher.
 
-For an independent worker, use [a delegated session](local-service.md#spawn-flow-a-delegated-session-per-task-owner). For a human reviewer, an administrator can grant read-only or guidance access through the [inspector](inspector.md).
+For an independent worker, use [a delegated session](local-service.md#spawn-flow-a-delegated-session-per-task-owner).
 
 ## Addressed messages
 

@@ -78,19 +78,20 @@ test("text colour pairs meet WCAG AA in both themes", () => {
   const darkStart = css.indexOf("@media (prefers-color-scheme: dark)");
   const dark = { ...light, ...tokens(css.slice(darkStart, css.indexOf("}\n}", darkStart))) };
   const pairs = [
-    ["ink", "paper"], ["ink", "panel"], ["ink", "code-bg"], ["ink", "live-fill"],
+    ["ink", "paper"], ["ink", "panel"], ["ink", "code-bg"], ["ink", "highlight"],
     ["muted", "paper"], ["muted", "panel"], ["muted", "code-bg"],
-    ["accent", "paper"], ["accent", "panel"], ["accent", "live-fill"],
-    ["live", "live-fill"], ["live", "panel"],
+    ["accent", "paper"], ["accent", "panel"], ["live", "live-fill"], ["live", "panel"],
+    ["muted", "highlight"], ["accent", "code-bg"],
   ];
   for (const [theme, t] of [["light", light], ["dark", dark]]) {
+    assert.ok(contrast(t.orange, t.paper) >= 3, `${theme}: large heading needs 3:1 contrast`);
     for (const [fg, bg] of pairs) {
       assert.ok(t[fg] && t[bg], `${theme}: missing --${fg} or --${bg}`);
       const ratio = contrast(t[fg], t[bg]);
       assert.ok(ratio >= 4.5, `${theme} --${fg} on --${bg} is ${ratio.toFixed(2)}:1`);
     }
   }
-  assert.match(css, /\.t-fig \{[^}]*fill: var\(--muted\)/, "fig. 1 label uses a text colour");
+  assert.match(css, /\.nodes span \{[^}]*color: var\(--ink\)/, "diagram labels use the primary text colour");
 });
 
 test("the home link opens the page itself", () => {
