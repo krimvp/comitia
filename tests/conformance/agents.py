@@ -153,10 +153,21 @@ def exercise_agents(post, admin, provisioner, issue, cid, second):
     denied(issue("machine", groups, client_id="analysis"))
     check(not pending(), "unexpected provisioning work")
 
+    post(fresh, "instances/resume", context_id=cid,
+         instance={"id": "test-runner"}, resume={"checkpoint": "one"})
     listing = post(admin, "agents/list", context_id=cid)
+    cursor = ""
+    for i, item in enumerate(listing["agents"]):
+        page = post(admin, "agents/list", context_id=cid, after_id=cursor, limit=1)
+        check(page["agents"] == [item] and page["has_more"] == (i+1 < len(listing["agents"])),
+              "paginated agent metadata mismatch")
+        cursor = page["next_after"]
     entries = {a["session_id"]: a for a in listing["agents"]}
     check(entries[native["session_id"]]["owner"] == "Delivery" and
           entries[native["session_id"]]["role"] == "reader", "agent metadata")
+    check(entries[native["session_id"]]["instances"][0]["id"] == "test-runner" and
+          not entries[external["session_id"]]["instances"], "incorrect agent presence")
+    check(all(0 < len(a["activity"]) <= 10 for a in listing["agents"]), "agent activity")
     check(entries[managed["session_id"]]["status"] == "retired", "retirement missing")
     audit = post(admin, "audit/list", context_id=cid)["events"]
     check(any(e["operation"] == "messages/append" and e["authentication"] == "oidc"

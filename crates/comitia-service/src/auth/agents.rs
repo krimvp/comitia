@@ -305,44 +305,63 @@ async fn list(db: &mut Db, req: Page, policy: Option<&Verifier>) -> Result<Value
         FROM agents WHERE session_id>$1 ORDER BY session_id LIMIT CAST($2 AS BIGINT)",
         &[&req.after_id,&(n+1).to_string()]).await?;
     let more = rows.len() > n;
+    // Read the page in a fixed number of queries. Keep the same grant and
+    // session ancestry checks as a single access decision.
     let mut items = Vec::new();
+    let mut rights = BTreeMap::new();
+    let mut instances_by_agent: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut activity_by_agent: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    if let Some(last) = rows.iter().take(n).next_back() {
+        let end = last.text(0)?;
+        let range = [req.context_id.as_str(), req.after_id.as_str(), end.as_str()];
+        for grant in evaluate(
+            db,
+            "context_id=$1 AND revoked_at IS NULL AND session_id IN
+            (SELECT session_id FROM agents WHERE session_id>$2 AND session_id<=$3)",
+            &range,
+        )
+        .await?
+        {
+            if !grant.revoked && grant.end > db.now {
+                rights.insert(grant.sid, (grant.permissions, timestamp(grant.end)));
+            }
+        }
+        let cutoff = timestamp(db.now - chrono::Duration::seconds(90));
+        for r in db.rows("SELECT session_id,instance_id,label,last_seen FROM (
+            SELECT p.*,row_number() OVER (PARTITION BY p.session_id ORDER BY last_seen DESC,instance_id) AS pos
+            FROM instance_presence p JOIN agents a ON a.session_id=p.session_id
+            WHERE context_id=$1 AND p.session_id>$2 AND p.session_id<=$3 AND last_seen>ts($4)
+        ) recent WHERE pos<=10 ORDER BY session_id,pos",
+            &[range[0],range[1],range[2],&cutoff]).await? {
+            instances_by_agent.entry(r.text(0)?).or_default().push(
+                json!({"id":r.text(1)?,"label":r.text(2)?,"last_seen":r.text(3)?}));
+        }
+        for r in db.rows("SELECT agent,operation,occurred_at FROM (
+            SELECT a.session_id AS agent,e.operation,e.occurred_at,
+                row_number() OVER (PARTITION BY a.session_id ORDER BY e.occurred_at DESC,e.id) AS pos
+            FROM audit_events e JOIN agents a ON (e.session_id=a.session_id OR e.subject_id=a.session_id)
+            WHERE e.context_id=$1 AND a.session_id>$2 AND a.session_id<=$3
+        ) recent WHERE pos<=10 ORDER BY agent,pos",&range).await? {
+            activity_by_agent.entry(r.text(0)?).or_default().push(
+                json!({"operation":r.text(1)?,"created_at":r.text(2)?}));
+        }
+    }
     for row in rows.into_iter().take(n) {
         let sid = row.text(0)?;
-        let cid = &req.context_id;
-        let rights = direct(db, &sid, cid).await?;
-        let role = match rights.first().map(|g| g.permissions) {
+        let right = rights.get(&sid);
+        let role = match right.map(|(mask, _)| *mask) {
             Some(7) => "worker",
             Some(3) => "writer",
             Some(1) => "reader",
             _ => "none",
         };
-        let mut instances = Vec::new();
-        for r in db
-            .rows(
-                "SELECT instance_id,label,last_seen FROM instance_presence
-            WHERE session_id=$1 AND context_id=$2 AND last_seen>ts($3) ORDER BY last_seen DESC LIMIT 10",
-                &[&sid, cid, &timestamp(db.now - chrono::Duration::seconds(90))],
-            )
-            .await?
-        {
-            instances.push(json!({"id":r.text(0)?,"label":r.text(1)?,"last_seen":r.text(2)?}));
-        }
-        let mut activity = Vec::new();
-        for r in db
-            .rows(
-                "SELECT operation,occurred_at FROM audit_events WHERE context_id=$1
-            AND (session_id=$2 OR subject_id=$2) ORDER BY occurred_at DESC LIMIT 10",
-                &[cid, &sid],
-            )
-            .await?
-        {
-            activity.push(json!({"operation":r.text(0)?,"created_at":r.text(1)?}));
-        }
+        let instances = instances_by_agent.remove(&sid).unwrap_or_default();
+        let activity = activity_by_agent.remove(&sid).unwrap_or_default();
         items.push(json!({"session_id":sid,"name":row.text(1)?,"owner":row.text(2)?,"mode":row.text(3)?,
             "issuer":row.optional(4)?,"subject":row.optional(5)?,"client_id":row.optional(6)?,
             "status":row.text(7)?,"generation":row.num(8)?,"synced":row.num(9)?,"action":row.text(10)?,
             "updated_at":row.text(11)?,"role":role,"instances":instances,"activity":activity,
-            "access_expires_at":rights.first().map(|g|timestamp(g.end))}));
+            "access_expires_at":right.map(|(_,end)|end)}));
     }
     let issuer = policy.and_then(Verifier::agent_issuer);
     Ok(
